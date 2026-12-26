@@ -36,19 +36,30 @@ jobs:
 
       - name: Validate translations
         run: python3 scripts/check_translations.py
+
   tests:
-    name: Tests
+    name: Tests (Python ${{ matrix.python }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.13 installs an older Home Assistant, 3.14 the current one.
+        python: ["3.13", "3.14"]
     steps:
       - uses: actions/checkout@v7
 
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
-          python-version: "3.13"
+          python-version: ${{ matrix.python }}
 
       - name: Install dependencies
-        run: pip install -r requirements_test.txt
+        run: |
+          pip install -r requirements_test.txt
+          # Home Assistant does not pin the libraries of its integrations as
+          # dependencies; use the versions it was released with.
+          constraints=$(python -c "import homeassistant, pathlib; print(pathlib.Path(homeassistant.__file__).parent / 'package_constraints.txt')")
+          pip install "$(grep '^habluetooth==' "$constraints")"
 
       - name: Run tests
         run: pytest
