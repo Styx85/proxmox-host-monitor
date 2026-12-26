@@ -15,7 +15,7 @@ Proxmox Host Monitor replaces **Proxmox Reboot Update**. An existing installatio
 **Reboot management**
 
 - Shows a pending host reboot in Home Assistant's normal Updates UI.
-- Detects a newer installed kernel than the running one, and `/var/run/reboot-required`. A kernel pinned with `proxmox-boot-tool kernel pin` is respected.
+- Detects a newer installed kernel than the running one, and `/var/run/reboot-required`. A kernel pinned with `proxmox-boot-tool kernel pin` is respected: newer kernels that will not boot do not ask for a reboot.
 - Installing the update presses the Proxmox VE reboot button and shows progress until the host reports back (at most 30 minutes).
 - A repair issue lets you select a new reboot button if the configured one disappears.
 
@@ -24,7 +24,7 @@ Proxmox Host Monitor replaces **Proxmox Reboot Update**. An existing installatio
 - One update entity per LXC container: pending packages (`apt-get dist-upgrade`, including third-party repositories) and, for containers installed with the [Proxmox VE community scripts](https://community-scripts.org), the installed and the latest app version. The latest version is the one the community script would install, so pinned versions (for example Immich) are respected.
 - Installing makes a restore point, upgrades the packages and runs the community scripts' `update` without questions. The restore point is a snapshot (`phm_<date>`); containers with bind mounts cannot be snapshotted, they get a protected `vzdump` backup on the backup storage with the most free space instead (or the one in `/etc/proxmox-host-monitor/backup-storage`). The previous update's restore point is deleted afterwards, the new one is kept.
 - A failed update raises a repair issue that rolls the container back (`pct rollback` or `pct restore`). Bind mounts are not part of the restore point.
-- Checked every 6 hours, with the package lists refreshed once a day; a repair issue tells you when no report has arrived for 13 hours. The host picks up an install within 5 minutes. Stopped containers are unavailable. Virtual machines are not covered.
+- Checked every 6 hours, with the package lists refreshed once a day; a repair issue tells you when no report has arrived for 13 hours. The host picks up an install within 5 minutes. Stopped containers are unavailable, and so are containers without `apt` (for example Arch Linux or Alpine). Virtual machines are not covered.
 
 **Disk health**
 

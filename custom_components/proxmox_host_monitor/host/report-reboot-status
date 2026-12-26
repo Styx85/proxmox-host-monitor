@@ -14,7 +14,27 @@ for PIN_FILE in /etc/kernel/proxmox-boot-pin /etc/kernel/next-boot-pin; do
     [ -n "$PINNED" ] && NEXT_KERNEL="$PINNED"
 done
 
-if [ -f /var/run/reboot-required ] || { [ -n "$NEXT_KERNEL" ] && [ "$NEXT_KERNEL" != "$(uname -r)" ]; }; then
+# Installing a kernel also creates /var/run/reboot-required, even if a pin keeps
+# it from booting. When only other kernels than the running one asked for the
+# reboot, the comparison with the kernel that boots next decides.
+FLAG=false
+if [ -f /var/run/reboot-required ]; then
+    FLAG=true
+    PACKAGES=$(cat /var/run/reboot-required.pkgs 2>/dev/null)
+    if [ -n "$NEXT_KERNEL" ] && [ -n "$PACKAGES" ]; then
+        FLAG=false
+        while read -r PACKAGE; do
+            case "$PACKAGE" in
+                "") ;;
+                *"-$(uname -r)" | *"-$(uname -r)-signed") FLAG=true ;;
+                proxmox-kernel-* | pve-kernel-*) ;;
+                *) FLAG=true ;;
+            esac
+        done <<< "$PACKAGES"
+    fi
+fi
+
+if [ "$FLAG" = true ] || { [ -n "$NEXT_KERNEL" ] && [ "$NEXT_KERNEL" != "$(uname -r)" ]; }; then
     REQUIRED=true
 else
     REQUIRED=false
