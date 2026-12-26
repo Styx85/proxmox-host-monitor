@@ -238,9 +238,9 @@ async def test_self_test_age_from_smartd_log():
     now = m.time.time()
     calls = []
     m.run = fake({"journalctl": (
-        f"{int(now) - 5 * 3600} HeimserverLP smartd[1]: Device: /dev/sdd [SAT], "
+        f"{int(now) - 5 * 3600} pve smartd[1]: Device: /dev/sdd [SAT], "
         "previous self-test completed without error\n"
-        f"{int(now) - 3 * 3600} HeimserverLP smartd[1]: Device /dev/nvme0, "
+        f"{int(now) - 3 * 3600} pve smartd[1]: Device /dev/nvme0, "
         "previous short self-test completed without error\n"
     )}, calls)
     completions = m.self_test_completions()
@@ -543,3 +543,121 @@ async def test_installer_asks_before_removing_even_with_long_lists():
             check=False,
         )
         assert result.returncode == expected
+
+
+async def test_standby_is_told_from_a_failure(monkeypatch):
+    """Only sleeping disks are listed; an unknown serial number disables the list."""
+    sleeping, dead = {"name": "/dev/sda", "type": "sat"}, {"name": "/dev/sdb", "type": "sat"}
+    outputs = {
+        "smartctl -i -n standby -d sat /dev/sda": "Device is in STANDBY mode, exit(2)\n",
+        "smartctl -i -n standby -d sat /dev/sdb": "Smartctl open device: /dev/sdb failed\n",
+        "lsblk -dno SERIAL /dev/sda": "S1\n",
+    }
+    monkeypatch.setattr(m, "run", fake(outputs, []))
+    assert m.standby_serials([sleeping, dead]) == ["S1"]
+    assert m.standby_serials([]) == []
+    del outputs["lsblk -dno SERIAL /dev/sda"]
+    assert m.standby_serials([sleeping]) is None
+
+
+async def test_repeated_removal_starts_once(monkeypatch):
+    """A removal that is running already is only confirmed again."""
+    calls = []
+    monkeypatch.setattr(m, "run", fake({}, calls))
+    pool = dict(POOL, operations=[{"state": "running", "serial": "S1"}], balance_running=True)
+    assert m.execute({"action": "btrfs_remove", "serial": "S1", "pool": "u"}, [pool]) == "started"
+    assert calls == []
+
+
+async def test_network_errors_expire():
+    """Errors count for a day; old ones and a counter reset are handled."""
+    known = {}
+
+    def errors(count, now):
+        return m.new_nic_errors({"name": "nic0", "rx_errors": count, "tx_errors": 0}, known, now)
+
+    assert errors(5, 0) == 0
+    assert errors(7, 100) == 2
+    assert errors(7, 100 + m.DAY - 1) == 2
+    assert errors(7, 100 + m.DAY) == 0
+    assert errors(8, 200 + m.DAY) == 1
+    # Rebooted: the counter starts again from zero.
+    assert errors(0, 300 + m.DAY) == 0
+    assert errors(1, 400 + m.DAY) == 1
+
+
+async def test_temperature_warning_needs_two_reports(monkeypatch):
+    """A short peak is no problem, a lasting or critical temperature is."""
+    now = 1_800_000_000
+    value = 88
+    monkeypatch.setattr(m, "run", fake({}, []))
+    monkeypatch.setattr(m.time, "time", lambda: now)
+    monkeypatch.setattr(
+        m, "hwmon", lambda: ([{"chip": "cpu", "label": "Tctl", "value": value}], [])
+    )
+    monkeypatch.setattr(m, "nics", lambda: [])
+    state = {}
+
+    def severities():
+        return [
+            p["severity"] for p in m.host_report([], state)["problems"] if p["code"] == "temperature"
+        ]
+
+    assert severities() == []
+    now += 900
+    assert severities() == ["warning"]
+    value = 60
+    assert severities() == []
+    value = 88
+    assert severities() == []
+    value = 96
+    assert severities() == ["critical"]
+
+
+async def test_backups_before_updates_are_ignored(monkeypatch):
+    """The last regular backup counts, not the one made before a container update."""
+    tasks = [
+        {"id": "103", "starttime": 5000, "endtime": 5100, "status": "OK"},
+        {"id": "", "starttime": 1000, "endtime": 2000, "status": "job errors"},
+    ]
+    monkeypatch.setattr(m, "run", fake({
+        "pvesh get /cluster/backup": "[{}]",
+        "pvesh get /nodes/": m.json.dumps(tasks),
+    }, []))
+    own = [{"vmid": 103, "start": 4990, "end": 5110}]
+    monkeypatch.setattr(m, "load_json", lambda path, default: own)
+    assert m.backups() == {"jobs": 1, "last": 2000, "last_status": "job errors"}
+    # An interrupted own backup does not hide later backups of the container.
+    own[0] |= {"end": None, "start": 5000 - m.OWN_BACKUP_MAX - 1}
+    assert m.backups()["last"] == 5100
+
+
+async def test_pinned_kernel(tmp_path):
+    """The pinned kernel decides whether a reboot is required."""
+    script = (SCRIPT.parent / "report-reboot-status").read_text(encoding="utf-8")
+    boot, etc = tmp_path / "boot", tmp_path / "kernel"
+    boot.mkdir()
+    etc.mkdir()
+    for version in ("6.8.12-1-pve", "6.17.2-1-pve"):
+        (boot / f"vmlinuz-{version}").touch()
+    script = (
+        script.replace("/boot/", f"{boot}/")
+        .replace("/etc/kernel/", f"{etc}/")
+        .replace("/var/run/reboot-required", f"{tmp_path}/reboot-required")
+        .replace("/etc/proxmox-host-monitor/webhook-url", "/dev/null")
+    )
+
+    def required(running):
+        harness = f'uname() {{ echo "{running}"; }}\ncurl() {{ printf "%s\\n" "$@"; }}\n{script}'
+        output = subprocess.run(
+            ["bash", "-c", harness], capture_output=True, text=True, check=True
+        ).stdout
+        return '{"required":true}' in output
+
+    assert required("6.8.12-1-pve")
+    assert not required("6.17.2-1-pve")
+    (etc / "proxmox-boot-pin").write_text("6.8.12-1-pve\n")
+    assert not required("6.8.12-1-pve")
+    assert required("6.17.2-1-pve")
+    (etc / "next-boot-pin").write_text("6.17.2-1-pve\n")
+    assert required("6.8.12-1-pve")

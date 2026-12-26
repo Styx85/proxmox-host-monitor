@@ -33,11 +33,14 @@ TEXTS: dict[str, dict[str, str]] = {
         "scrub": "scrub running",
         "scrub_progress": "scrub running ({progress} % done)",
         "scrub_finished": "scrub of {pool} finished: {result_text}",
-        "scrub_ok": "no errors",
-        "scrub_repaired": "errors repaired",
-        "scrub_uncorrectable": "uncorrectable errors",
-        "scrub_aborted": "not completed",
+        "result_ok": "no errors",
+        "result_repaired": "errors repaired",
+        "result_uncorrectable": "uncorrectable errors",
+        "result_aborted": "not completed",
         "disk_failing": "disk {disk} is failing",
+        "disk_missing": "disk {disk} no longer responds",
+        "missing": "no longer responds",
+        "guest_reports_missing": "the host no longer reports its containers",
         "pool_space_low": "{pool} is running out of space",
         "removal_requested": "removal of {disk} requested",
         "removal_started": "removal of {disk} started",
@@ -96,11 +99,14 @@ TEXTS: dict[str, dict[str, str]] = {
         "scrub": "Scrub läuft",
         "scrub_progress": "Scrub läuft ({progress} % erledigt)",
         "scrub_finished": "Scrub von {pool} fertig: {result_text}",
-        "scrub_ok": "ohne Fehler",
-        "scrub_repaired": "Fehler repariert",
-        "scrub_uncorrectable": "nicht reparierbare Fehler",
-        "scrub_aborted": "nicht abgeschlossen",
+        "result_ok": "ohne Fehler",
+        "result_repaired": "Fehler repariert",
+        "result_uncorrectable": "nicht reparierbare Fehler",
+        "result_aborted": "nicht abgeschlossen",
         "disk_failing": "Festplatte {disk} fällt aus",
+        "disk_missing": "Festplatte {disk} antwortet nicht mehr",
+        "missing": "antwortet nicht mehr",
+        "guest_reports_missing": "der Host meldet seine Container nicht mehr",
         "pool_space_low": "{pool} wird voll",
         "removal_requested": "Ausbau von {disk} beauftragt",
         "removal_started": "Ausbau von {disk} gestartet",
@@ -188,7 +194,7 @@ def async_describe_events(
         if data["type"] == "host_problem":
             data["code"] = texts.get(data.get("code", ""), data.get("code", ""))
         if data["type"] == "scrub_finished":
-            data["result_text"] = texts.get(f"scrub_{data.get('result')}", data.get("result"))
+            data["result_text"] = texts.get(f"result_{data.get('result')}", data.get("result"))
         template = texts.get(data["type"], data["type"])
         return {"name": "Proxmox Host Monitor", "message": template.format(**data)}
 

@@ -21,6 +21,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -29,6 +30,13 @@ GITHUB_TOKEN_FILE = "/etc/proxmox-host-monitor/github-token"
 BACKUP_STORAGE_FILE = "/etc/proxmox-host-monitor/backup-storage"
 BACKUP_NOTES = "Proxmox Host Monitor: before update"
 STATE_DIR = "/var/lib/proxmox-host-monitor/guests"
+# When the package lists of each container were last refreshed.
+REFRESH_FILE = "/var/lib/proxmox-host-monitor/package-lists.json"
+REFRESH_INTERVAL = 24 * 3600
+# Backups made before updates, so the disk health script does not take them for
+# regular backups.
+OWN_BACKUPS_FILE = "/var/lib/proxmox-host-monitor/own-backups.json"
+OWN_BACKUPS_KEEP = 60 * 24 * 3600
 LOG_DIR = "/var/log/proxmox-host-monitor"
 SELF = "/usr/local/sbin/proxmox-host-monitor-guests"
 UNIT = "proxmox-host-monitor-guest-"
@@ -93,6 +101,34 @@ def os_name(vmid):
     release = pct_exec(vmid, "cat", "/etc/os-release").stdout
     match = re.search(r'^PRETTY_NAME="?([^"\n]*)"?', release, re.M)
     return match.group(1) if match else None
+
+
+def load_json(path, default):
+    try:
+        with open(path, encoding="utf-8") as file:
+            return json.load(file)
+    except (OSError, ValueError):
+        return default
+
+
+def save_json(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(f"{path}.tmp", "w", encoding="utf-8") as file:
+        json.dump(data, file)
+    os.replace(f"{path}.tmp", path)
+
+
+def refresh_package_lists(vmid):
+    """Refresh the package lists of a container at most once a day.
+
+    A failure is not fatal: the simulation then uses the existing lists.
+    """
+    refreshed = load_json(REFRESH_FILE, {})
+    if 0 <= time.time() - refreshed.get(str(vmid), 0) < REFRESH_INTERVAL:
+        return
+    pct_exec(vmid, *ENV, "apt-get", "update", "-q", timeout=300)
+    refreshed[str(vmid)] = int(time.time())
+    save_json(REFRESH_FILE, refreshed)
 
 
 def pending_packages(vmid):
@@ -258,6 +294,8 @@ def guest_report(releases):
         guest = {"vmid": ct["vmid"], "name": ct["name"], "status": ct["status"]}
         if ct["status"] == "running":
             guest["os"] = os_name(ct["vmid"])
+            if "--dry-run" not in sys.argv:
+                refresh_package_lists(ct["vmid"])
             packages = pending_packages(ct["vmid"])
             if packages is not None:
                 guest["packages"] = packages
@@ -293,6 +331,9 @@ def execute(command, guests):
     command_id = str(command.get("id", ""))
     if not COMMAND_ID.fullmatch(command_id):
         return "invalid id"
+    if (load_state(vmid) or {}).get("id") == command_id:
+        # Home Assistant repeats a command until it gets the confirmation.
+        return "started"
     if unit_active(vmid):
         return "another update is running"
 
@@ -414,6 +455,18 @@ def unrestorable_volumes(vmid):
     ]
 
 
+def remember_backup(vmid, entry=None):
+    """Record the start of an own backup, or its end when entry is given."""
+    now_ts = int(time.time())
+    known = [
+        backup for backup in load_json(OWN_BACKUPS_FILE, [])
+        if now_ts - backup["start"] < OWN_BACKUPS_KEEP and backup != entry
+    ]
+    entry = {**entry, "end": now_ts} if entry else {"vmid": vmid, "start": now_ts, "end": None}
+    save_json(OWN_BACKUPS_FILE, [*known, entry])
+    return entry
+
+
 def restore_point(vmid, log):
     """Take a snapshot, or a backup where snapshots are impossible.
 
@@ -434,11 +487,13 @@ def restore_point(vmid, log):
     if storage is None:
         return None, f"snapshot failed ({Log.tail(result, 1)}) and no backup storage found"
     before = set(own_backups(vmid))
+    entry = remember_backup(vmid)
     result = run(
         "vzdump", str(vmid), "--storage", storage, "--mode", "snapshot",
         "--compress", "zstd", "--protected", "1", "--remove", "0",
         "--notes-template", BACKUP_NOTES, timeout=BACKUP_TIMEOUT,
     )
+    remember_backup(vmid, entry)
     new = [volid for volid in own_backups(vmid) if volid not in before]
     if not log.step(f"vzdump to {storage}", result) or not new:
         return None, f"backup failed: {Log.tail(result, 2)}"

@@ -328,6 +328,10 @@
       "title": "Festplatte {disk} fällt aus: neue Platte kaufen",
       "description": "Die Festplatte **{disk}** ({model}, Seriennummer {serial}) meldet kritische Probleme: {problems}.\n\nDie übrigen Platten von `{pool}` können ihre Daten allein nicht aufnehmen. Füge so bald wie möglich eine neue Platte zum Dateisystem hinzu und entferne danach {disk}. Sie muss mindestens **{needed} GB** fassen; empfohlen sind **{recommended} GB**, damit das Dateisystem nicht kleiner wird."
     },
+    "disk_missing": {
+      "title": "Festplatte {disk} antwortet nicht mehr",
+      "description": "Die Festplatte **{disk}** ({model}, Seriennummer {serial}) wurde bisher gemeldet, aber der Proxmox-Host kann sie nicht mehr lesen, und sie ist nicht im Standby. Möglicherweise ist sie ausgefallen oder hat die Verbindung verloren. Prüfe Kabel, Stromversorgung und das Kernel-Log (`journalctl -k`).\n\nWenn du die Platte absichtlich ausgebaut hast, lösche ihr Gerät aus Proxmox Host Monitor."
+    },
     "pool_space_low": {
       "title": "Dateisystem {pool} wird voll",
       "description": "Von `{pool}` sind nur noch **{free} GB** ({percentage} %) frei. Schaffe Platz oder füge eine Platte hinzu."
@@ -382,7 +386,7 @@
     },
     "host_nic_errors": {
       "title": "Netzwerkfehler auf {item}",
-      "description": "Die Netzwerkkarte `{item}` hat seit dem Start {value} Empfangs- oder Sendefehler gezählt. Prüfe Kabel und Switch-Port."
+      "description": "Die Netzwerkkarte `{item}` hat {value} neue Empfangs- oder Sendefehler gezählt, die letzten innerhalb der vergangenen 24 Stunden. Prüfe Kabel und Switch-Port."
     },
     "host_certificate_expired": {
       "title": "Proxmox-Zertifikat abgelaufen",
@@ -419,6 +423,10 @@
     "guest_update_failed_no_snapshot": {
       "title": "Update von Container {guest} fehlgeschlagen",
       "description": "Das Update von Container **{guest}** (CT {vmid}) ist fehlgeschlagen, bevor etwas geändert wurde: {error}\n\nDas vollständige Protokoll liegt auf dem Proxmox-Host in `/var/log/proxmox-host-monitor/guest-{vmid}.log`."
+    },
+    "guest_reports_missing": {
+      "title": "Der Proxmox-Host meldet seine Container nicht mehr",
+      "description": "Seit mehr als 13 Stunden kam kein Container-Bericht an, deshalb sind die Container-Updates nicht verfügbar. Prüfe auf dem Proxmox-Host `systemctl status proxmox-host-monitor-guests.timer proxmox-host-monitor-guests.service` und `journalctl -u proxmox-host-monitor-guests`."
     }
   },
   "exceptions": {

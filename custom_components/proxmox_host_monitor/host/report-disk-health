@@ -25,6 +25,12 @@ PENDING_STATE_FILE = "/var/lib/proxmox-host-monitor/pending-sectors.json"
 # when the counters last changed.
 BTRFS_STATE_FILE = "/var/lib/proxmox-host-monitor/btrfs-errors.json"
 
+# When host sensors got hot and what the network error counters were.
+HOST_STATE_FILE = "/var/lib/proxmox-host-monitor/host.json"
+# Backups made before container updates, written by the guest script.
+OWN_BACKUPS_FILE = "/var/lib/proxmox-host-monitor/own-backups.json"
+OWN_BACKUP_MAX = 3 * 3600
+
 TEMP_WARNING = 50
 TEMP_CRITICAL = 55
 
@@ -56,6 +62,9 @@ THIN_CRITICAL = 90
 # Host temperature limits when the sensor does not provide its own.
 HOST_TEMP_WARNING = 85
 HOST_TEMP_CRITICAL = 95
+# Processors reach the warning limit for moments under load; only a sensor that
+# is still hot in the next regular report is a problem.
+HOST_TEMP_WARNING_AFTER = 10 * 60
 
 
 def smartctl(*args):
@@ -66,6 +75,29 @@ def smartctl(*args):
         return json.loads(result.stdout), result.returncode
     except json.JSONDecodeError:
         return {}, result.returncode
+
+
+def in_standby(dev):
+    """Return whether smartctl skipped a disk because it sleeps."""
+    # The reason is only part of the text output, not of the JSON output.
+    output = run("smartctl", "-i", "-n", "standby", "-d", dev["type"], dev["name"]).stdout
+    return re.search(r"Device is in .*mode, exit\(", output) is not None
+
+
+def standby_serials(devices):
+    """Return the serial numbers of sleeping disks, or None if one is unknown.
+
+    The kernel and udev know them, so no disk is woken up.
+    """
+    serials = []
+    for dev in devices:
+        if not in_standby(dev):
+            continue
+        serial = run("lsblk", "-dno", "SERIAL", dev["name"]).stdout.strip()
+        if not serial:
+            return None
+        serials.append(serial)
+    return serials
 
 
 def seagate(data):
@@ -568,6 +600,9 @@ def execute(command, pools):
     device = next((d for d in pool["devices"] if d["serial"] == serial), None)
     if device is None:
         return f"disk {serial} is not part of the pool"
+    if any(op["state"] == "running" and op.get("serial") == serial for op in pool["operations"]):
+        # Home Assistant repeats a command until it gets the confirmation.
+        return "started"
     if pool["balance_running"]:
         return "a balance is running, try again later"
     if any(op["state"] == "running" for op in pool["operations"]):
@@ -680,6 +715,34 @@ def nics():
     return result
 
 
+def own_backup(task, own):
+    """Return whether a vzdump task is a backup made before a container update."""
+    start = task.get("starttime") or 0
+    return any(
+        str(task.get("id") or "") == str(backup["vmid"])
+        # Without an end the backup is running or was interrupted.
+        and backup["start"] <= start <= (backup["end"] or backup["start"] + OWN_BACKUP_MAX)
+        for backup in own
+    )
+
+
+def new_nic_errors(nic, known, now):
+    """Return the errors an interface counted recently, 0 after a day without new ones.
+
+    The counters only grow until the next boot. known holds the counter, the
+    value that is no longer reported and when it last changed.
+    """
+    count = nic["rx_errors"] + nic["tx_errors"]
+    entry = known.setdefault(nic["name"], {"last": count, "base": count, "changed": None})
+    if count < entry["last"]:
+        entry.update(last=0, base=0)
+    if count > entry["last"]:
+        entry.update(last=count, changed=now)
+    if entry["changed"] is None or now - entry["changed"] >= DAY:
+        entry.update(base=count, changed=None)
+    return count - entry["base"]
+
+
 def backups():
     """Return the number of backup jobs and the last vzdump task of this node."""
     def pvesh(path, *args):
@@ -689,8 +752,9 @@ def backups():
             return None
 
     jobs = pvesh("/cluster/backup")
-    tasks = pvesh(f"/nodes/{socket.gethostname()}/tasks", "--typefilter", "vzdump", "--limit", "1")
-    last = tasks[0] if tasks else None
+    tasks = pvesh(f"/nodes/{socket.gethostname()}/tasks", "--typefilter", "vzdump", "--limit", "200")
+    own = load_json(OWN_BACKUPS_FILE, [])
+    last = next((task for task in tasks or [] if not own_backup(task, own)), None)
     return {
         "jobs": len(jobs) if isinstance(jobs, list) else None,
         "last": last.get("endtime") or last.get("starttime") if last else None,
@@ -739,8 +803,12 @@ def scrub_problem(scrub):
     return None
 
 
-def host_report(pools):
-    """Return host information and its problems."""
+def host_report(pools, state=None):
+    """Return host information and its problems.
+
+    state holds what has to be remembered between reports and is updated in place.
+    """
+    state = {} if state is None else state
     now = time.time()
     problems = []
 
@@ -779,14 +847,18 @@ def host_report(pools):
             problem("backup_overdue", "warning", None, int((now - backup["last"]) / DAY))
 
     temperatures, fans = hwmon()
+    hot = state.get("hot", {})
+    state["hot"] = {}
     for sensor in temperatures:
         item = f"{sensor['chip']} {sensor['label']}"
         critical = sensor.get("crit", HOST_TEMP_CRITICAL)
         warning = sensor.get("max", HOST_TEMP_WARNING)
         if sensor["value"] >= critical:
             problem("temperature", "critical", item, sensor["value"])
-        elif sensor["value"] >= warning:
-            problem("temperature", "warning", item, sensor["value"])
+        if sensor["value"] >= warning:
+            state["hot"][item] = since = hot.get(item, now)
+            if sensor["value"] < critical and now - since >= HOST_TEMP_WARNING_AFTER:
+                problem("temperature", "warning", item, sensor["value"])
 
     pools_lvm = thin_pools()
     for pool in pools_lvm:
@@ -798,8 +870,8 @@ def host_report(pools):
 
     interfaces = nics()
     for nic in interfaces:
-        if nic["rx_errors"] or nic["tx_errors"]:
-            problem("nic_errors", "warning", nic["name"], nic["rx_errors"] + nic["tx_errors"])
+        if errors := new_nic_errors(nic, state.setdefault("nics", {}), now):
+            problem("nic_errors", "warning", nic["name"], errors)
 
     certificate = certificate_expires()
     if certificate is not None and certificate < now:
@@ -851,10 +923,13 @@ def main():
     scan, _ = smartctl("--scan-open")
     completions = self_test_completions()
     pending_since = load_json(PENDING_STATE_FILE, {})
-    disks = [
-        d for d in (check_disk(dev, completions, pending_since) for dev in scan.get("devices", []))
-        if d
-    ]
+    disks, skipped = [], []
+    for dev in scan.get("devices", []):
+        if disk := check_disk(dev, completions, pending_since):
+            disks.append(disk)
+        else:
+            skipped.append(dev)
+    standby = standby_serials(skipped)
     if "--dry-run" not in sys.argv:
         save_json(PENDING_STATE_FILE, pending_since)
 
@@ -881,10 +956,16 @@ def main():
                 disk["status"] = "warning"
 
     pools = btrfs_pools(mounts, {disk["name"]: disk["serial"] for disk in disks})
-    payload = {"disks": disks, "pools": pools, "host": host_report(pools)}
+    host_state = load_json(HOST_STATE_FILE, {})
+    report = {"disks": disks}
+    if standby is not None:
+        # Every other disk that is not reported any more stopped responding.
+        report["standby"] = standby
+    payload = {**report, "pools": pools, "host": host_report(pools, host_state)}
     if "--dry-run" in sys.argv:
         print(json.dumps(payload, indent=1))
         return
+    save_json(HOST_STATE_FILE, host_state)
 
     response = post(payload)
     print(json.dumps(response))
@@ -897,7 +978,7 @@ def main():
         print(json.dumps(results))
         # Report the started removal right away.
         pools = btrfs_pools(mounts, {disk["name"]: disk["serial"] for disk in disks})
-        post({"disks": disks, "pools": pools, "command_results": results})
+        post({**report, "pools": pools, "command_results": results})
 
 
 if __name__ == "__main__":

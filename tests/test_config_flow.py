@@ -209,6 +209,9 @@ def test_install_script() -> None:
     assert "smartctl" in script
     assert "uname -r" in script
     assert "The timer retries automatically" in script
+    # Every service has a time limit, so a hanging run cannot block its timer.
+    assert script.count("Type=oneshot") == script.count("TimeoutStartSec=") == 3
+    assert "Persistent=" not in script
     assert script.count("<<'PHM_EOF'") == script.count("\nPHM_EOF\n")
 
 

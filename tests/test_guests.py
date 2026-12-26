@@ -3,7 +3,11 @@
 from http import HTTPStatus
 
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry, async_capture_events
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_capture_events,
+    async_fire_time_changed,
+)
 
 from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant
@@ -17,6 +21,7 @@ from custom_components.proxmox_host_monitor.const import (
     CONF_WEBHOOK_ID,
     DOMAIN,
     EVENT_ALERT,
+    GUEST_REPORT_TIMEOUT,
 )
 from custom_components.proxmox_host_monitor.repairs import async_create_fix_flow
 
@@ -157,9 +162,11 @@ async def test_install_and_finish(hass: HomeAssistant, entry, hass_client_no_aut
     assert command["vmid"] == 103
     command_id = command["id"]
 
-    # The command is delivered only once.
+    # The response may get lost, so the command is repeated until it is confirmed.
     response = await _report(hass_client_no_auth, hass, {"required": False})
-    assert response["pending_guest_commands"] is False
+    assert response["pending_guest_commands"] is True
+    response = await _report(hass_client_no_auth, hass, {"guests": [_guest(app={"latest": "3.4.0"})]})
+    assert response["guest_commands"] == [command]
 
     running = {"id": command_id, "action": "update", "state": "running", "snapshot": "phm_1"}
     await _report(
@@ -170,6 +177,8 @@ async def test_install_and_finish(hass: HomeAssistant, entry, hass_client_no_aut
             "command_results": [{**command, "result": "started"}],
         },
     )
+    response = await _report(hass_client_no_auth, hass, {"required": False})
+    assert response["pending_guest_commands"] is False
     assert hass.states.get(ENTITY_ID).attributes["in_progress"] is True
     assert not events
 
@@ -253,3 +262,27 @@ async def test_refused_command(hass: HomeAssistant, entry, hass_client_no_auth):
     assert hass.states.get(ENTITY_ID).attributes["in_progress"] is False
     assert events[-1].data["type"] == "guest_update_failed"
     assert events[-1].data["error"] == "another update is running"
+
+
+async def test_missing_reports(hass: HomeAssistant, entry, hass_client_no_auth, freezer):
+    """Containers become unavailable and an issue is raised when reports stop."""
+    events = async_capture_events(hass, EVENT_ALERT)
+    await _report(hass_client_no_auth, hass, {"guests": [_guest()]})
+    assert hass.states.get(ENTITY_ID).state == STATE_OFF
+
+    freezer.tick(GUEST_REPORT_TIMEOUT)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert hass.states.get(ENTITY_ID).state == STATE_UNAVAILABLE
+    issues = ir.async_get(hass)
+    assert issues.async_get_issue(DOMAIN, "guest_reports_missing")
+
+    # Still known after a restart, but not announced again.
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert issues.async_get_issue(DOMAIN, "guest_reports_missing")
+    assert [event.data["type"] for event in events] == ["guest_reports_missing"]
+
+    await _report(hass_client_no_auth, hass, {"guests": [_guest()]})
+    assert issues.async_get_issue(DOMAIN, "guest_reports_missing") is None
+    assert hass.states.get(ENTITY_ID).state == STATE_OFF

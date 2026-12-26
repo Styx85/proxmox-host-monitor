@@ -186,17 +186,21 @@ async def test_removal_flow(hass, entry, report):
     # The reboot report tells the host to fetch the command.
     assert (await report({"required": False}))["pending_commands"] is True
 
-    # The disk report delivers it exactly once.
-    response = await report({"disks": [GOOD, BAD], "pools": [_pool()]})
-    assert response["commands"] == [
-        {"action": "btrfs_remove", "serial": "BAD", "pool": UUID}
-    ]
-    assert _issue(hass, "disk_failing_BAD") is None
-    response = await report({"disks": [GOOD, BAD], "pools": [_pool()]})
-    assert "commands" not in response
+    # The disk report delivers it until the host confirms it. The result of an
+    # earlier attempt is not taken for the new one.
+    old = [{"action": "btrfs_remove", "serial": "BAD", "state": "failed"}]
+    for _ in range(2):
+        response = await report({"disks": [GOOD, BAD], "pools": [_pool(operations=old)]})
+        (command,) = response["commands"]
+        assert command | {"id": ""} == {
+            "action": "btrfs_remove", "serial": "BAD", "pool": UUID, "id": ""
+        }
+        assert _issue(hass, "disk_failing_BAD") is None
 
+    # The confirmation got lost, but the removal is running.
     running = [{"action": "btrfs_remove", "serial": "BAD", "state": "running"}]
-    await report({"disks": [GOOD, BAD], "pools": [_pool(operations=running)]})
+    response = await report({"disks": [GOOD, BAD], "pools": [_pool(operations=running)]})
+    assert "commands" not in response
     assert _state(hass, "binary_sensor", f"pool_{UUID}_operation").state == "on"
     done = [{"action": "btrfs_remove", "serial": "BAD", "state": "done"}]
     removed = _pool(operations=done)
@@ -235,6 +239,7 @@ async def test_rejected_removal(hass, entry, report):
             ],
         }
     )
+    assert (await report({"required": False}))["pending_commands"] is False
     failed = _issue(hass, "removal_failed_BAD")
     assert failed.translation_placeholders["reason"] == "a balance is running"
     assert _issue(hass, "disk_failing_BAD").translation_key == "disk_failing_wait"

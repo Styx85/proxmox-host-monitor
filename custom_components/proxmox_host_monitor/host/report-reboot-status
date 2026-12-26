@@ -5,9 +5,16 @@ HA_WEBHOOK_URL="$(cat /etc/proxmox-host-monitor/webhook-url)"
 
 # Proxmox VE does not create /var/run/reboot-required by itself.
 # A newer installed kernel than the running one also requires a reboot.
-NEWEST_KERNEL=$(ls /boot/vmlinuz-*-pve 2>/dev/null | sed 's|/boot/vmlinuz-||' | sort -V | tail -n 1)
+NEXT_KERNEL=$(ls /boot/vmlinuz-*-pve 2>/dev/null | sed 's|/boot/vmlinuz-||' | sort -V | tail -n 1)
+# A kernel pinned with proxmox-boot-tool boots instead of the newest one; a pin
+# for the next boot only takes precedence.
+for PIN_FILE in /etc/kernel/proxmox-boot-pin /etc/kernel/next-boot-pin; do
+    PINNED=""
+    [ -r "$PIN_FILE" ] && IFS= read -r PINNED < "$PIN_FILE"
+    [ -n "$PINNED" ] && NEXT_KERNEL="$PINNED"
+done
 
-if [ -f /var/run/reboot-required ] || { [ -n "$NEWEST_KERNEL" ] && [ "$NEWEST_KERNEL" != "$(uname -r)" ]; }; then
+if [ -f /var/run/reboot-required ] || { [ -n "$NEXT_KERNEL" ] && [ "$NEXT_KERNEL" != "$(uname -r)" ]; }; then
     REQUIRED=true
 else
     REQUIRED=false
