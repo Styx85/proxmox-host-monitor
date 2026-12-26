@@ -4,7 +4,7 @@ from copy import deepcopy
 from http import HTTPStatus
 
 import pytest
-from pytest_homeassistant_custom_component.common import (
+from pytest_homeassistant.common import (
     MockConfigEntry,
     async_capture_events,
     async_fire_time_changed,
@@ -298,7 +298,7 @@ async def test_new_values_of_known_disks(hass, entry, hass_client_no_auth):
 
 async def test_status_change_reason(hass, entry, hass_client_no_auth):
     """A health change fires an event whose context the new states carry."""
-    from pytest_homeassistant_custom_component.common import async_capture_events
+    from pytest_homeassistant.common import async_capture_events
 
     from custom_components.proxmox_host_monitor.const import EVENT_DISK_STATUS
     from custom_components.proxmox_host_monitor.logbook import async_describe_events
