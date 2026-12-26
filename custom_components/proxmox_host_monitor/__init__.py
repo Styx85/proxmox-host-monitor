@@ -50,7 +50,7 @@ from .const import (
     STORAGE_VERSION,
 )
 from .alerts import async_update_alerts
-from .guests import async_update_guest_alerts, valid_guests
+from .guests import async_restore_guest_issues, async_update_guest_alerts, valid_guests
 from .installer import async_register_install_view
 from .status import async_announce_changes
 
@@ -196,6 +196,7 @@ async def async_setup_entry(
     entry.runtime_data = runtime_data
     # Restored entities of unhealthy disks show the reason after a restart.
     async_announce_changes(hass, entry, None, None)
+    async_restore_guest_issues(hass, entry)
 
     webhook.async_register(
         hass,

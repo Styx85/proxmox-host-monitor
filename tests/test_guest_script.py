@@ -1,5 +1,6 @@
 """Tests for the container update script that runs on the Proxmox host."""
 
+from datetime import datetime as m_datetime
 import importlib.machinery
 import importlib.util
 from pathlib import Path
@@ -164,7 +165,8 @@ async def test_backup_when_snapshot_impossible(tmp_path, monkeypatch):
     m.BACKUP_STORAGE_FILE = "/nonexistent"
     assert m.restore_point(107, StepLog()) == (backup, None)
     vzdump = next(call for call in calls if call[0] == "vzdump")
-    assert vzdump[1] == "107" and "pool" in vzdump and "--protected" in vzdump
+    assert vzdump[1] == "107" and "pool" in vzdump
+    assert calls[-1][:2] == ("pvesh", "set") and calls[-1][-2:] == ("--protected", "1")
 
 
 async def test_no_backup_with_unsaved_volumes():
@@ -228,3 +230,104 @@ async def test_own_backups_are_remembered(tmp_path, monkeypatch):
     assert m.load_json(m.OWN_BACKUPS_FILE, None) == [
         {"vmid": 103, "start": now - 60, "end": now}
     ]
+
+
+BACKUP = "pbs:backup/ct/103/2026-10-26T09:30:00Z"
+
+
+def update_host(tmp_path, monkeypatch, fails=()):
+    """Return a host whose restore points follow the commands of the script."""
+    host = types.SimpleNamespace(calls=[], snapshots=[], backups=[], fails=set(fails))
+    monkeypatch.setattr(m, "STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(m, "LOG_DIR", str(tmp_path / "log"))
+    monkeypatch.setattr(m, "OWN_BACKUPS_FILE", str(tmp_path / "own.json"))
+    monkeypatch.setattr(m, "BACKUP_STORAGE_FILE", "/nonexistent")
+
+    def run(*args, timeout=120):
+        key = " ".join(args)
+        host.calls.append(key)
+        code = int(any(part in key for part in host.fails))
+        out = ""
+        if key.startswith("pct snapshot") and not code:
+            host.snapshots.append(args[3])
+        elif key.startswith("pct delsnapshot"):
+            host.snapshots.remove(args[3])
+        elif key.startswith("pct listsnapshot"):
+            out = "\n".join(f"`-> {name} 2026-10-26" for name in host.snapshots)
+        elif key.startswith("pvesm status"):
+            out = "Name Type Status Total Used Available %\npbs pbs active 900 100 800 11%\n"
+        elif key.startswith("vzdump"):
+            host.backups.append(BACKUP)
+        elif key.startswith("pvesm free"):
+            host.backups.remove(args[2])
+        elif key.startswith("pvesh get"):
+            out = m.json.dumps(
+                [{"volid": volid, "notes": m.BACKUP_NOTES, "ctime": 1} for volid in host.backups]
+            )
+        elif "cat /usr/bin/update" in key:
+            code = 1
+        return types.SimpleNamespace(stdout=out, stderr="error" if code else "", returncode=code)
+
+    monkeypatch.setattr(m, "run", run)
+    names = iter(range(1, 100))
+    monkeypatch.setattr(m, "datetime", types.SimpleNamespace(
+        now=lambda tz=None: m_datetime(2026, 10, 26, 9, next(names), tzinfo=tz)
+    ))
+    return host
+
+
+async def test_no_restore_point_without_download(tmp_path, monkeypatch):
+    """When the packages cannot be downloaded, nothing is saved or changed."""
+    host = update_host(tmp_path, monkeypatch, ["--download-only"])
+    assert not m.update(103, "abcdef01")
+    state = m.load_state(103)
+    assert state["state"] == "failed" and state["snapshot"] is None
+    assert "download failed" in state["error"]
+    assert not any(call.startswith(("pct snapshot", "vzdump")) for call in host.calls)
+
+
+async def test_repeated_failures_keep_two_restore_points(tmp_path, monkeypatch):
+    """The first and the latest restore point stay until an update succeeds."""
+    host = update_host(tmp_path, monkeypatch, ["force-confdef"])
+    host.snapshots.append("phm_before")
+    taken = []
+    for number in range(4):
+        assert not m.update(103, f"abcdef0{number}")
+        taken.append(m.load_state(103)["snapshot"])
+    assert len(set(taken)) == 4
+    assert host.snapshots == ["phm_before", taken[0], taken[3]]
+
+    # A later failure without a restore point still offers the latest one.
+    host.fails = {"--download-only"}
+    assert not m.update(103, "abcdef05")
+    assert m.load_state(103)["snapshot"] == taken[3]
+
+    host.fails = set()
+    assert m.update(103, "abcdef06")
+    assert host.snapshots == [m.load_state(103)["snapshot"]]
+    assert host.snapshots[0] not in taken
+
+
+async def test_backup_without_protection(tmp_path, monkeypatch):
+    """A storage that refuses the protection does not fail the update."""
+    host = update_host(tmp_path, monkeypatch, ["pct snapshot", "--protected 1"])
+    assert m.update(103, "abcdef01")
+    assert m.load_state(103)["snapshot"] == BACKUP
+    assert host.backups == [BACKUP]
+
+
+async def test_failed_backup_is_removed(tmp_path, monkeypatch):
+    """What a failed backup left behind does not pile up."""
+    host = update_host(tmp_path, monkeypatch, ["pct snapshot", "vzdump"])
+    assert not m.update(103, "abcdef01")
+    assert "backup failed" in m.load_state(103)["error"]
+    assert host.backups == []
+
+
+async def test_rollback_to_backup_server(tmp_path, monkeypatch):
+    """Backups on a Proxmox Backup Server can be restored, only for their container."""
+    monkeypatch.setattr(m, "STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(m, "run", fake({"systemctl is-active": (3, "")}, []))
+    command = {"action": "guest_rollback", "id": "abcdef01", "snapshot": BACKUP}
+    assert m.execute({**command, "vmid": 103}, GUESTS) == "started"
+    assert m.execute({**command, "vmid": 104}, GUESTS) == "invalid snapshot"

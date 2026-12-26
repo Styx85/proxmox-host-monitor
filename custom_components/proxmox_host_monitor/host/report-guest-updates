@@ -48,7 +48,10 @@ SCRIPT_NAME = re.compile(r"[\w.-]+")
 REPO = re.compile(r"[\w.-]+/[\w.-]+")
 COMMAND_ID = re.compile(r"[0-9a-f]{8,64}")
 SNAPSHOT = re.compile(rf"{SNAPSHOT_PREFIX}\w+")
-BACKUP_VOLID = re.compile(r"[\w.-]+:backup/vzdump-lxc-(\d+)-[\w.-]+")
+# Backup files, and backups on a Proxmox Backup Server.
+BACKUP_VOLID = re.compile(
+    r"[\w.-]+:backup/(?:vzdump-lxc-(?P<file>\d+)-[\w.-]+|ct/(?P<pbs>\d+)/[\dTZ:-]+)"
+)
 
 APT_TIMEOUT = 3600
 APP_TIMEOUT = 3 * 3600
@@ -345,7 +348,9 @@ def execute(command, guests):
     else:
         snapshot = str(command.get("snapshot", ""))
         backup = BACKUP_VOLID.fullmatch(snapshot)
-        if not SNAPSHOT.fullmatch(snapshot) and not (backup and backup.group(1) == str(vmid)):
+        if not SNAPSHOT.fullmatch(snapshot) and not (
+            backup and str(vmid) in (backup["file"], backup["pbs"])
+        ):
             return "invalid snapshot"
         args = ["--rollback", str(vmid), snapshot, command_id]
         description = f"roll back CT {vmid} to {snapshot}"
@@ -490,38 +495,67 @@ def restore_point(vmid, log):
     entry = remember_backup(vmid)
     result = run(
         "vzdump", str(vmid), "--storage", storage, "--mode", "snapshot",
-        "--compress", "zstd", "--protected", "1", "--remove", "0",
+        "--compress", "zstd", "--remove", "0",
         "--notes-template", BACKUP_NOTES, timeout=BACKUP_TIMEOUT,
     )
     remember_backup(vmid, entry)
     new = [volid for volid in own_backups(vmid) if volid not in before]
     if not log.step(f"vzdump to {storage}", result) or not new:
+        # Repeated attempts must not fill the storage.
+        for volid in new:
+            remove_restore_point(vmid, volid, log)
         return None, f"backup failed: {Log.tail(result, 2)}"
+    # Not with vzdump --protected: some storages refuse the flag, which would
+    # turn a complete backup into a failed one.
+    log.step(f"protect {new[-1]}", protect(new[-1], True))
     return new[-1], None
+
+
+def protect(volid, protected):
+    storage, _ = volid.split(":", 1)
+    return run(
+        "pvesh", "set", f"/nodes/localhost/storage/{storage}/content/{volid}",
+        "--protected", "1" if protected else "0",
+    )
+
+
+def remove_restore_point(vmid, point, log):
+    if SNAPSHOT.fullmatch(point):
+        log.step(f"delete snapshot {point}", run("pct", "delsnapshot", str(vmid), point, timeout=600))
+    else:
+        protect(point, False)
+        log.step(f"delete backup {point}", run("pvesm", "free", point, timeout=600))
 
 
 def remove_old_restore_points(vmid, keep, log):
     """Keep only the restore point of the latest update, the rest fills storage."""
-    for old in snapshots(vmid):
+    for old in [*snapshots(vmid), *own_backups(vmid)]:
         if old != keep:
-            log.step(f"delete snapshot {old}", run("pct", "delsnapshot", str(vmid), old, timeout=600))
-    for old in own_backups(vmid):
-        if old != keep:
-            storage, _ = old.split(":", 1)
-            run(
-                "pvesh", "set", f"/nodes/localhost/storage/{storage}/content/{old}",
-                "--protected", "0",
-            )
-            log.step(f"delete backup {old}", run("pvesm", "free", old, timeout=600))
+            remove_restore_point(vmid, old, log)
+
+
+def failed_restore_points(vmid):
+    """Return the remaining restore points of the failed updates since the last success."""
+    state = load_state(vmid) or {}
+    if state.get("action") != "update" or state.get("state") == "done":
+        return []
+    points = state.get("failed_points") or [state.get("snapshot")]
+    existing = {*snapshots(vmid), *own_backups(vmid)}
+    return [point for point in points if point in existing]
 
 
 def update(vmid, command_id):
     """Save a restore point, upgrade the packages and update the app."""
     releases = Releases()
     before = app_info(vmid, releases) or {}
+    failed_points = failed_restore_points(vmid)
     state = {
         "id": command_id, "action": "update", "state": "running", "started": now(),
-        "snapshot": None, "from": before.get("installed"), "to": None,
+        # Until there is a new restore point, an earlier failed update can still
+        # be rolled back.
+        "snapshot": failed_points[-1] if failed_points else None,
+        "failed_points": failed_points,
+        "from": before.get("installed"), "to": None,
     }
     save_state(vmid, state)
     log = Log(vmid)
@@ -531,16 +565,30 @@ def update(vmid, command_id):
         save_state(vmid, state)
         return False
 
-    snapshot, error = restore_point(vmid, log)
-    if error:
-        return fail(error)
-    state["snapshot"] = snapshot
-    save_state(vmid, state)
-
-    if pct_exec(vmid, "sh", "-c", "command -v apt-get").returncode == 0:
+    # Download first: without a network nothing changes and no restore point is
+    # needed.
+    has_apt = pct_exec(vmid, "sh", "-c", "command -v apt-get").returncode == 0
+    if has_apt:
         result = pct_exec(vmid, *ENV, "apt-get", "update", "-q", timeout=APT_TIMEOUT)
         if not log.step("apt-get update", result):
             return fail(f"apt-get update failed: {Log.tail(result)}")
+        result = pct_exec(
+            vmid, *ENV, "apt-get", "dist-upgrade", "-y", "-q", "--download-only",
+            timeout=APT_TIMEOUT,
+        )
+        if not log.step("apt-get download", result):
+            return fail(f"package download failed: {Log.tail(result)}")
+
+    snapshot, error = restore_point(vmid, log)
+    if error:
+        return fail(error)
+    # Of repeated failures only the first and the latest restore point stay.
+    for old in failed_points[1:]:
+        remove_restore_point(vmid, old, log)
+    state.update(snapshot=snapshot, failed_points=[*failed_points[:1], snapshot])
+    save_state(vmid, state)
+
+    if has_apt:
         result = pct_exec(
             vmid, *ENV, "apt-get", "dist-upgrade", "-y", "-q", *APT_OPTIONS, timeout=APT_TIMEOUT
         )
@@ -562,7 +610,7 @@ def update(vmid, command_id):
             return fail(f"community-scripts update failed: {Log.tail(result)}")
 
     remove_old_restore_points(vmid, snapshot, log)
-    state.update(state="done", finished=now(), error=None)
+    state.update(state="done", finished=now(), error=None, failed_points=[])
     save_state(vmid, state)
     return True
 

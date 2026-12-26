@@ -243,6 +243,34 @@ async def test_failed_update_and_rollback(hass: HomeAssistant, entry, hass_clien
     ]
 
 
+async def test_failed_update_survives_restart(hass: HomeAssistant, entry, hass_client_no_auth):
+    """The repair issue of a failed update is raised again after a restart."""
+    events = async_capture_events(hass, EVENT_ALERT)
+    failed = {
+        "id": "abcdef0123456789",
+        "action": "update",
+        "state": "failed",
+        "snapshot": "phm_20261026_120000",
+        "error": "Immich is still 3.3.5",
+    }
+    await _report(hass_client_no_auth, hass, {"guests": [_guest(last_action=failed)]})
+    issue_id = "guest_update_failed_103"
+    # Issues that are not persistent are gone after a restart.
+    ir.async_delete_issue(hass, DOMAIN, issue_id)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+
+    issue = ir.async_get(hass).async_get_issue(DOMAIN, issue_id)
+    assert issue is not None and issue.is_fixable
+    assert issue.data["snapshot"] == "phm_20261026_120000"
+    # The alert is not repeated.
+    assert len(events) == 1
+
+    done = {**failed, "id": "abcdef0123456780", "state": "done", "error": None}
+    await _report(hass_client_no_auth, hass, {"guests": [_guest(last_action=done)]})
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None
+
+
 async def test_refused_command(hass: HomeAssistant, entry, hass_client_no_auth):
     """A command the host refuses ends the update and is announced."""
     events = async_capture_events(hass, EVENT_ALERT)
