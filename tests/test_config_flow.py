@@ -128,7 +128,7 @@ async def test_ssh_install_without_existing(hass: HomeAssistant) -> None:
 
 
 @pytest.mark.parametrize(
-    "reason", ["cannot_connect", "invalid_auth", "host_key_mismatch", "install_failed"]
+    "reason", ["cannot_connect", "invalid_auth", "password_not_accepted", "host_key_mismatch", "install_failed"]
 )
 async def test_ssh_errors(hass: HomeAssistant, reason: str) -> None:
     """SSH errors are shown on the form without storing the password."""
@@ -212,6 +212,8 @@ def test_install_script() -> None:
     # Every service has a time limit, so a hanging run cannot block its timer.
     assert script.count("Type=oneshot") == script.count("TimeoutStartSec=") == 3
     assert "Persistent=" not in script
+    # The slow container report does not hold up the installation.
+    assert '--unit="$unit-first"' in script
     assert script.count("<<'PHM_EOF'") == script.count("\nPHM_EOF\n")
 
 

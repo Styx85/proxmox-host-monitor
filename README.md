@@ -96,7 +96,7 @@ Disk failures, low space, removals, host problems and finished scrubs fire the e
 3. Add **Proxmox Host Monitor** under **Settings → Devices & services**.
 4. Select the Proxmox VE node reboot button.
 5. Choose how to install the host scripts:
-   - **Install automatically over SSH**: enter host, user (`root`) and password. The password is used only for this connection and is **not stored**. The SSH host key is remembered and checked before the password is sent, so later updates only connect to the same host.
+   - **Install automatically over SSH**: enter host, user (`root`) and password. The password is used only for this connection and is **not stored**. The SSH host key is remembered and checked before the password is sent, so later updates only connect to the same host. The host has to accept a login with a password over SSH; keys and a second factor (2FA) are not supported. Otherwise use the command.
    - **Show a command**: run the displayed `curl … | bash` command as root in the Proxmox shell, for example **Datacenter → node → Shell** in the Proxmox web interface.
 
 Both ways can be repeated later from the integration's options, for example after an update of the integration.

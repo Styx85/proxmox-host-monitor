@@ -268,6 +268,14 @@ done
 # Until the setup in Home Assistant is finished, the webhook may still reject
 # reports, so a failed first report is retried shortly after instead of failing.
 for unit in $OWN_UNITS; do
+    if [ "$unit" = proxmox-host-monitor-guests ]; then
+        # Refreshing the package lists of all containers takes minutes, so the
+        # first report and its retry run in the background.
+        systemd-run --quiet --collect --unit="$unit-first" sh -c \
+            "systemctl start $unit.service || { sleep 120; systemctl start $unit.service; }" \
+            2>/dev/null || systemctl start --no-block "$unit.service"
+        continue
+    fi
     if ! systemctl start "$unit.service"; then
         echo "Warning: the first report of $unit failed. The timer retries automatically." >&2
         systemd-run --quiet --on-active=2min --unit="$unit-retry" \

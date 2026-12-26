@@ -42,7 +42,8 @@
     },
     "error": {
       "cannot_connect": "Keine SSH-Verbindung zum Host möglich.",
-      "invalid_auth": "SSH-Anmeldung fehlgeschlagen. Prüfe Benutzername und Passwort.",
+      "invalid_auth": "SSH-Anmeldung fehlgeschlagen. Prüfe Benutzername und Passwort. Ein zweiter Faktor (2FA) für SSH wird nicht unterstützt.",
+      "password_not_accepted": "Der Host nimmt per SSH keine Passwörter an, sondern zum Beispiel nur Schlüssel. Schließe diesen Dialog, beginne erneut und wähle den Befehl für die Proxmox-Shell.",
       "host_key_mismatch": "Der Host-Schlüssel unterscheidet sich von dem bei der letzten Installation gespeicherten. Prüfe, ob das der richtige Host ist.",
       "install_failed": "Die Installation auf dem Host ist fehlgeschlagen.",
       "no_url": "Home Assistant hat keine lokale URL, die der Proxmox-Host erreichen kann. Lege sie unter Einstellungen → System → Netzwerk fest."
@@ -90,7 +91,8 @@
     },
     "error": {
       "cannot_connect": "Keine SSH-Verbindung zum Host möglich.",
-      "invalid_auth": "SSH-Anmeldung fehlgeschlagen. Prüfe Benutzername und Passwort.",
+      "invalid_auth": "SSH-Anmeldung fehlgeschlagen. Prüfe Benutzername und Passwort. Ein zweiter Faktor (2FA) für SSH wird nicht unterstützt.",
+      "password_not_accepted": "Der Host nimmt per SSH keine Passwörter an, sondern zum Beispiel nur Schlüssel. Schließe diesen Dialog, beginne erneut und wähle den Befehl für die Proxmox-Shell.",
       "host_key_mismatch": "Der Host-Schlüssel unterscheidet sich von dem bei der letzten Installation gespeicherten. Prüfe, ob das der richtige Host ist.",
       "install_failed": "Die Installation auf dem Host ist fehlgeschlagen.",
       "no_url": "Home Assistant hat keine lokale URL, die der Proxmox-Host erreichen kann. Lege sie unter Einstellungen → System → Netzwerk fest."
