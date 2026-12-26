@@ -67,11 +67,7 @@ def health_summary(disks: list[dict[str, Any]]) -> dict[str, Any]:
 def _scopes(entry: ProxmoxHostConfigEntry) -> dict[str, tuple[str, list[dict[str, Any]]]]:
     """Return the host and every filesystem with their reported disks."""
     runtime_data = entry.runtime_data
-    present = [
-        runtime_data.disks[serial]
-        for serial in sorted(runtime_data.present)
-        if serial in runtime_data.disks
-    ]
+    present = list(runtime_data.evaluated_disks.values())
     node = runtime_data.node_device
     scopes = {
         HOST_SCOPE: ((node.name_by_user or node.name) if node else "Proxmox", present)

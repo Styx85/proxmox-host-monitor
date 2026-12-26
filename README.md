@@ -15,7 +15,7 @@ Proxmox Host Monitor replaces **Proxmox Reboot Update**. An existing installatio
 **Reboot management**
 
 - Shows a pending host reboot in Home Assistant's normal Updates UI.
-- Detects a newer installed kernel than the running one, and `/var/run/reboot-required`.
+- Detects a newer installed kernel than the running one, and `/var/run/reboot-required`. A kernel pinned with `proxmox-boot-tool kernel pin` is respected.
 - Installing the update presses the Proxmox VE reboot button and shows progress until the host reports back (at most 30 minutes).
 - A repair issue lets you select a new reboot button if the configured one disappears.
 
@@ -24,7 +24,7 @@ Proxmox Host Monitor replaces **Proxmox Reboot Update**. An existing installatio
 - One update entity per LXC container: pending packages (`apt-get dist-upgrade`, including third-party repositories) and, for containers installed with the [Proxmox VE community scripts](https://community-scripts.org), the installed and the latest app version. The latest version is the one the community script would install, so pinned versions (for example Immich) are respected.
 - Installing makes a restore point, upgrades the packages and runs the community scripts' `update` without questions. The restore point is a snapshot (`phm_<date>`); containers with bind mounts cannot be snapshotted, they get a protected `vzdump` backup on the backup storage with the most free space instead (or the one in `/etc/proxmox-host-monitor/backup-storage`). The previous update's restore point is deleted afterwards, the new one is kept.
 - A failed update raises a repair issue that rolls the container back (`pct rollback` or `pct restore`). Bind mounts are not part of the restore point.
-- Checked every 6 hours; the host picks up an install within 5 minutes. Stopped containers are unavailable. Virtual machines are not covered.
+- Checked every 6 hours, with the package lists refreshed once a day; a repair issue tells you when no report has arrived for 13 hours. The host picks up an install within 5 minutes. Stopped containers are unavailable. Virtual machines are not covered.
 
 **Disk health**
 
@@ -32,8 +32,9 @@ Proxmox Host Monitor replaces **Proxmox Reboot Update**. An existing installatio
 - General disk information: capacity, power-on time in days (SMART counts running hours, not the age since manufacture), power cycles, start/stop and load cycles, time since the last self-test (with its result), and as attributes of the health sensor the device path, model family, firmware, interface, rotation rate or SSD, form factor and the Btrfs filesystem the disk belongs to.
 - Btrfs device error counters per disk.
 - Summary entities `Disk problem` and `Disk health` on the Proxmox node.
-- New disks appear automatically. Removed disks become unavailable and can be deleted from the device page.
-- smartd warnings are reported immediately, everything else every 15 minutes. Disks in standby are not woken up.
+- New disks appear automatically. Disks that are no longer reported become unavailable and can be deleted from the device page.
+- smartd warnings are reported immediately, everything else every 15 minutes. Disks in standby are not woken up and keep their last values.
+- A disk that stops responding raises a repair issue and an alert, and keeps the summary from becoming OK. If you removed it on purpose, delete its device.
 
 The evaluation is deliberately strict:
 
@@ -72,11 +73,11 @@ Every health change of a disk, a Btrfs filesystem or the host and every start an
 
 - *Host problem* on the Proxmox node lists everything that needs attention on the host itself, each also as a repair issue:
   - failed systemd services,
-  - no backup job, no backup yet, last backup failed or older than 8 days,
+  - no backup job, no backup yet, last backup failed or older than 8 days (backups made before container updates do not count),
   - Btrfs scrub never run, older than 35 days, or with errors it could not repair (errors it repaired are announced once by `scrub_finished`, not kept as a problem),
-  - temperatures above the sensor's limit (or 85 °C / 95 °C),
+  - temperatures above the sensor's limit (or 85 °C / 95 °C); a warning needs two consecutive reports, a critical temperature is reported at once,
   - LVM thin pools above 80 % / 90 % (data or metadata),
-  - network interface errors, an expiring or expired web interface certificate, an unsynchronized clock and failed automatic updates.
+  - new network interface errors within the last 24 hours, an expiring or expired web interface certificate, an unsynchronized clock and failed automatic updates.
 - Sensors for failed services, last backup, temperatures and fans of the host (CPU, mainboard, GPU), LVM thin pools, link speed of the network interfaces, certificate expiry and the last run of unattended-upgrades; last scrub per Btrfs filesystem; kernel I/O errors of the last 24 hours per disk.
 
 **Notifications**
@@ -95,7 +96,7 @@ Disk failures, low space, removals, host problems and finished scrubs fire the e
 3. Add **Proxmox Host Monitor** under **Settings → Devices & services**.
 4. Select the Proxmox VE node reboot button.
 5. Choose how to install the host scripts:
-   - **Install automatically over SSH**: enter host, user (`root`) and password. The password is used only for this connection and is **not stored**. The SSH host key is remembered, so later updates only connect to the same host.
+   - **Install automatically over SSH**: enter host, user (`root`) and password. The password is used only for this connection and is **not stored**. The SSH host key is remembered and checked before the password is sent, so later updates only connect to the same host.
    - **Show a command**: run the displayed `curl … | bash` command as root in the Proxmox shell, for example **Datacenter → node → Shell** in the Proxmox web interface.
 
 Both ways can be repeated later from the integration's options, for example after an update of the integration.
@@ -118,6 +119,8 @@ The integration fires `proxmox_host_monitor_alert` once per situation:
 | `type` | Data |
 |---|---|
 | `disk_failing` | `disk`, `model`, `serial`, `problems`, `pool`, `removable`, `balance_running`, `missing_gb`, `needed_gb`, `recommended_gb` |
+| `disk_missing` | `disk`, `model`, `serial`, `problems` (last known), `pool` |
+| `guest_reports_missing` | – |
 | `pool_space_low` | `pool`, `free_gb`, `percentage` |
 | `removal_requested`, `removal_started`, `removal_finished` | `disk`, `serial`, `pool` |
 | `removal_failed` | `disk`, `serial`, `reason` |
@@ -187,9 +190,10 @@ Over SSH, Home Assistant shows the list and waits for confirmation. The one-line
 ### Uninstall
 
 ```bash
-systemctl disable --now proxmox-host-monitor-reboot.timer proxmox-host-monitor-disks.timer
+systemctl disable --now proxmox-host-monitor-{reboot,disks,guests}.timer
 rm -rf /usr/local/sbin/proxmox-host-monitor-* /etc/systemd/system/proxmox-host-monitor-* \
-       /etc/smartmontools/run.d/60proxmox-host-monitor /etc/proxmox-host-monitor
+       /etc/smartmontools/run.d/60proxmox-host-monitor /etc/proxmox-host-monitor \
+       /var/lib/proxmox-host-monitor /var/log/proxmox-host-monitor
 systemctl daemon-reload
 ```
 
@@ -210,7 +214,7 @@ Custom scripts can report to the same webhook (`POST`, JSON, local network only)
   "disks": [
     {
       "name": "sda",
-      "serial": "WW6099YV",
+      "serial": "TESTHDD1",
       "model": "ST4000VX016",
       "status": "ok",
       "temperature": 37,
@@ -221,7 +225,7 @@ Custom scripts can report to the same webhook (`POST`, JSON, local network only)
 }
 ```
 
-`status` is `ok`, `warning` or `critical`. `pools` describes Btrfs filesystems, see `report-disk-health` for the format. The response to a disk report can contain `commands` for the host. Each disk report replaces the previous one; disks missing from it become unavailable. Without a report for 15 minutes (reboot) or 45 minutes (disks) the entities become unavailable. `guests` lists containers, see `report-guest-updates` for the format; its response can contain `guest_commands`, and the containers become unavailable after 13 hours without a report.
+`status` is `ok`, `warning` or `critical`. `pools` describes Btrfs filesystems, see `report-disk-health` for the format. The response to a disk report can contain `commands` for the host; they are repeated until a report confirms them in `command_results`. Each disk report replaces the previous one; disks missing from it become unavailable. With `standby`, a list of the serial numbers of sleeping disks, these keep their last values, and every other disk missing from the report counts as failed. Without a report for 15 minutes (reboot) or 45 minutes (disks) the entities become unavailable. `guests` lists containers, see `report-guest-updates` for the format; its response can contain `guest_commands`, and the containers become unavailable after 13 hours without a report.
 
 ## Translations
 

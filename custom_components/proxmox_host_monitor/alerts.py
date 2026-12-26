@@ -14,6 +14,7 @@ from .const import (
     DOMAIN,
     EVENT_ALERT,
     ISSUE_DISK_FAILING,
+    ISSUE_DISK_MISSING,
     ISSUE_HOST_PROBLEM,
     ISSUE_POOL_SPACE_LOW,
     ISSUE_REMOVAL_FAILED,
@@ -94,7 +95,15 @@ def async_update_alerts(
         _async_check_scrub(hass, pool, (previous_pools or {}).get(uuid))
 
     for result in command_results or []:
+        if not isinstance(result, dict):
+            continue
         serial = str(result.get("serial", ""))
+        runtime_data.commands = [
+            command
+            for command in runtime_data.commands
+            if command["serial"] != serial
+            or result.get("id", command.get("id")) != command.get("id")
+        ]
         if result.get("result") != "started" and serial in runtime_data.removals:
             runtime_data.removals.pop(serial)
             _async_removal_failed(hass, entry, serial, str(result.get("result", "")))
@@ -102,8 +111,10 @@ def async_update_alerts(
     for pool in runtime_data.pools.values():
         for operation in pool.get("operations", []):
             _async_track_removal(hass, entry, pool, operation)
+    _async_drop_finished_commands(runtime_data)
 
     for serial, disk in runtime_data.disks.items():
+        _async_check_missing(hass, runtime_data, serial, disk, active)
         issue_id = ISSUE_DISK_FAILING.format(serial=serial)
         if (
             serial not in runtime_data.present
@@ -211,6 +222,74 @@ def async_update_alerts(
 
 
 @callback
+def _async_drop_finished_commands(runtime_data: ProxmoxHostRuntimeData) -> None:
+    """Forget removals the host started although its confirmation got lost."""
+
+    def _open(command: dict[str, Any]) -> bool:
+        pool = runtime_data.pools.get(command["pool"])
+        if pool is None:
+            return True
+        return any(
+            device.get("serial") == command["serial"] for device in pool.get("devices", [])
+        ) and not any(
+            operation.get("serial") == command["serial"]
+            and operation.get("state") == "running"
+            for operation in pool.get("operations", [])
+        )
+
+    runtime_data.commands = [c for c in runtime_data.commands if _open(c)]
+
+
+@callback
+def _async_check_missing(
+    hass: HomeAssistant,
+    runtime_data: ProxmoxHostRuntimeData,
+    serial: str,
+    disk: dict[str, Any],
+    active: set[str],
+) -> None:
+    """Raise an issue and alert once for a disk that stopped responding."""
+    issue_id = ISSUE_DISK_MISSING.format(serial=serial)
+    if serial not in runtime_data.missing:
+        ir.async_delete_issue(hass, DOMAIN, issue_id)
+        return
+
+    pool, _ = find_pool_device(runtime_data, serial)
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        issue_id,
+        is_fixable=False,
+        is_persistent=False,
+        severity=ir.IssueSeverity.ERROR,
+        translation_key="disk_missing",
+        translation_placeholders={
+            "disk": disk["name"],
+            "model": disk.get("model") or "",
+            "serial": serial,
+        },
+    )
+    # The failure was announced already, should the disk come back.
+    active |= {
+        key
+        for key in runtime_data.alerted
+        if key.startswith("disk_failing") and key.endswith(f":{serial}")
+    }
+    alert_key = f"disk_missing:{serial}"
+    active.add(alert_key)
+    if alert_key not in runtime_data.alerted:
+        _fire(
+            hass,
+            "disk_missing",
+            disk=disk["name"],
+            model=disk.get("model") or "",
+            serial=serial,
+            problems=format_problems(disk),
+            pool=pool["mount"] if pool else None,
+        )
+
+
+@callback
 def _async_update_host_issues(
     hass: HomeAssistant,
     entry: ProxmoxHostConfigEntry,
@@ -271,6 +350,10 @@ def _async_track_removal(
     previous = runtime_data.removals.get(serial)
     if state == previous or previous is None and state != "running":
         # Old units of earlier removals stay listed until the next host reboot.
+        return
+    if state != "running" and any(c["serial"] == serial for c in runtime_data.commands):
+        # The host has not confirmed the new request yet, so this is the result
+        # of an earlier attempt.
         return
 
     runtime_data.removals[serial] = state

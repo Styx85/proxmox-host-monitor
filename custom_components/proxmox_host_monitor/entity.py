@@ -99,13 +99,8 @@ class ProxmoxHostSummaryEntity(ProxmoxHostEntity):
 
     @property
     def present_disks(self) -> list[dict[str, Any]]:
-        """Return the disks of the latest report."""
-        runtime_data = self._entry.runtime_data
-        return [
-            disk
-            for serial, disk in runtime_data.disks.items()
-            if serial in runtime_data.present
-        ]
+        """Return the disks of the latest report and those that stopped responding."""
+        return list(self._entry.runtime_data.evaluated_disks.values())
 
 
 class ProxmoxHostInfoEntity(ProxmoxHostSummaryEntity):
@@ -230,13 +225,9 @@ class ProxmoxPoolEntity(ProxmoxHostEntity):
     @property
     def member_disks(self) -> list[dict[str, Any]]:
         """Return the reported disks that belong to this filesystem."""
-        runtime_data = self._entry.runtime_data
+        disks = self._entry.runtime_data.evaluated_disks
         serials = [device.get("serial") for device in self.pool.get("devices", [])]
-        return [
-            runtime_data.disks[serial]
-            for serial in serials
-            if serial in runtime_data.present
-        ]
+        return [disks[serial] for serial in serials if serial in disks]
 
     @property
     def available(self) -> bool:

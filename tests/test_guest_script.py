@@ -138,8 +138,9 @@ class StepLog:
         return result.returncode == 0
 
 
-async def test_backup_when_snapshot_impossible():
+async def test_backup_when_snapshot_impossible(tmp_path, monkeypatch):
     """Containers with bind mounts get a protected backup instead of a snapshot."""
+    monkeypatch.setattr(m, "OWN_BACKUPS_FILE", str(tmp_path / "own.json"))
     backup = "pool:backup/vzdump-lxc-107-2026_10_26-09_30_00.tar.zst"
     listings = iter(["[]", f'[{{"volid": "{backup}", "notes": "{m.BACKUP_NOTES}", "ctime": 2}}]'])
     calls = []
@@ -178,11 +179,52 @@ async def test_no_backup_with_unsaved_volumes():
     assert point is None and "mp0" in error
 
 
-async def test_rollback_validation():
+async def test_rollback_validation(tmp_path, monkeypatch):
     """Only snapshots and backups of the same container can be restored."""
+    monkeypatch.setattr(m, "STATE_DIR", str(tmp_path))
     calls = []
     m.run = fake({"systemctl is-active": (3, "")}, calls)
     command = {"action": "guest_rollback", "vmid": 103, "id": "abcdef01"}
     assert m.execute({**command, "snapshot": "pool:backup/vzdump-lxc-103-2026_10_26.tar.zst"}, GUESTS) == "started"
     assert m.execute({**command, "snapshot": "pool:backup/vzdump-lxc-104-2026_10_26.tar.zst"}, GUESTS) == "invalid snapshot"
     assert m.execute({**command, "snapshot": "pool:backup/../etc/passwd"}, GUESTS) == "invalid snapshot"
+
+
+async def test_repeated_command_starts_once(tmp_path, monkeypatch):
+    """A command that was started already is only confirmed again."""
+    monkeypatch.setattr(m, "STATE_DIR", str(tmp_path))
+    calls = []
+    monkeypatch.setattr(m, "run", fake({}, calls))
+    m.save_state(103, {"id": "abcdef0123", "state": "done"})
+    command = {"action": "guest_update", "vmid": 103, "id": "abcdef0123"}
+    assert m.execute(command, [{"vmid": 103, "status": "running"}]) == "started"
+    assert calls == []
+
+
+async def test_package_lists_refreshed_once_a_day(tmp_path, monkeypatch):
+    """The lists are refreshed daily per container, also after a failure."""
+    monkeypatch.setattr(m, "REFRESH_FILE", str(tmp_path / "lists.json"))
+    now = 1_800_000_000
+    monkeypatch.setattr(m.time, "time", lambda: now)
+    calls = []
+    monkeypatch.setattr(m, "run", fake({"pct": (100, "")}, calls))
+    m.refresh_package_lists(101)
+    m.refresh_package_lists(101)
+    m.refresh_package_lists(102)
+    assert [call[2] for call in calls] == ["101", "102"]
+    now += m.REFRESH_INTERVAL
+    m.refresh_package_lists(101)
+    assert len(calls) == 3
+
+
+async def test_own_backups_are_remembered(tmp_path, monkeypatch):
+    """Start and end of a backup before an update are recorded."""
+    monkeypatch.setattr(m, "OWN_BACKUPS_FILE", str(tmp_path / "own.json"))
+    now = 1_800_000_000
+    monkeypatch.setattr(m.time, "time", lambda: now)
+    entry = m.remember_backup(103)
+    now += 60
+    m.remember_backup(103, entry)
+    assert m.load_json(m.OWN_BACKUPS_FILE, None) == [
+        {"vmid": 103, "start": now - 60, "end": now}
+    ]

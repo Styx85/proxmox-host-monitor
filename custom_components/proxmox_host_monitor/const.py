@@ -63,9 +63,11 @@ PENDING_INSTALLS = "pending_installs"
 
 ISSUE_REBOOT_BUTTON_UNAVAILABLE = "reboot_button_unavailable"
 ISSUE_DISK_FAILING = "disk_failing_{serial}"
+ISSUE_DISK_MISSING = "disk_missing_{serial}"
 ISSUE_POOL_SPACE_LOW = "pool_space_low_{uuid}"
 ISSUE_REMOVAL_FAILED = "removal_failed_{serial}"
 ISSUE_HOST_PROBLEM = "host_{code}_{item}"
+ISSUE_GUEST_REPORTS_MISSING = "guest_reports_missing"
 ISSUE_GUEST_UPDATE_FAILED = "guest_update_failed_{vmid}"
 
 # A Btrfs pool with less free space than this share of its size is low on space.

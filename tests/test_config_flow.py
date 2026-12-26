@@ -4,7 +4,7 @@ from http import HTTPStatus
 from unittest.mock import patch
 
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from homeassistant import config_entries
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_PORT, CONF_USERNAME
@@ -209,6 +209,9 @@ def test_install_script() -> None:
     assert "smartctl" in script
     assert "uname -r" in script
     assert "The timer retries automatically" in script
+    # Every service has a time limit, so a hanging run cannot block its timer.
+    assert script.count("Type=oneshot") == script.count("TimeoutStartSec=") == 3
+    assert "Persistent=" not in script
     assert script.count("<<'PHM_EOF'") == script.count("\nPHM_EOF\n")
 
 

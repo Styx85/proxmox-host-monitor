@@ -88,6 +88,27 @@ class SSHTarget:
     host_key: str | None
 
 
+class _HostKeyClient(asyncssh.SSHClient):
+    """Check the host key during the key exchange, before the password is sent."""
+
+    def __init__(self, expected: str | None) -> None:
+        """Initialize with the remembered fingerprint, None on first use."""
+        self._expected = expected
+        self.fingerprint = ""
+
+    def validate_host_public_key(
+        self, host: str, addr: str, port: int, key: asyncssh.SSHKey
+    ) -> bool:
+        """Accept any key on first use and only the remembered one later."""
+        self.fingerprint = key.get_fingerprint()
+        return self._expected in (None, self.fingerprint)
+
+    @property
+    def mismatch(self) -> bool:
+        """Return whether the host showed another key than the remembered one."""
+        return bool(self.fingerprint) and self._expected not in (None, self.fingerprint)
+
+
 class InstallError(Exception):
     """Raised when the installation over SSH fails."""
 
@@ -113,24 +134,25 @@ async def _async_run_installer(
         str(integration.version),
     )
 
+    client = _HostKeyClient(target.host_key)
     try:
         async with asyncssh.connect(
             target.host,
             port=target.port,
             username=target.username,
             password=target.password,
-            known_hosts=None,
+            # No known keys: every key is passed to the client for validation.
+            known_hosts=([], [], []),
+            client_factory=lambda: client,
             client_keys=None,
             connect_timeout=15,
         ) as conn:
-            fingerprint = conn.get_server_host_key().get_fingerprint()
-            if target.host_key is not None and fingerprint != target.host_key:
-                raise InstallError("host_key_mismatch", fingerprint)
-
             result = await conn.run(f"bash -s -- {option}", input=script, check=False)
     except asyncssh.PermissionDenied as err:
         raise InstallError("invalid_auth") from err
     except (OSError, asyncssh.Error) as err:
+        if client.mismatch:
+            raise InstallError("host_key_mismatch", client.fingerprint) from err
         _LOGGER.debug("SSH connection to %s failed", target.host, exc_info=True)
         raise InstallError("cannot_connect", str(err)) from err
 
@@ -139,7 +161,7 @@ async def _async_run_installer(
         _LOGGER.error("Installer on %s failed: %s", target.host, details)
         raise InstallError("install_failed", details)
 
-    return str(result.stdout or ""), fingerprint
+    return str(result.stdout or ""), client.fingerprint
 
 
 async def async_check_via_ssh(

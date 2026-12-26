@@ -29,11 +29,15 @@ from .button_monitor import async_setup_button_monitor, get_reboot_button
 from .const import (
     CONF_WEBHOOK_ID,
     DISK_REPORT_TIMEOUT,
+    DISK_STATUS_CRITICAL,
+    DISK_STATUS_WARNING,
     DISK_STATUSES,
     DOMAIN,
+    EVENT_ALERT,
     GUEST_PREFIX,
     GUEST_REPORT_TIMEOUT,
-    ISSUE_REBOOT_BUTTON_UNAVAILABLE,
+    ISSUE_DISK_MISSING,
+    ISSUE_GUEST_REPORTS_MISSING,
     LEGACY_DOMAIN,
     POOL_PREFIX,
     SIGNAL_DISK_REPORT,
@@ -66,14 +70,17 @@ class ProxmoxHostRuntimeData:
     status_received: bool = False
     # Every disk ever reported, keyed by serial number.
     disks: dict[str, dict[str, Any]] = field(default_factory=dict)
-    # Serial numbers contained in the latest disk report.
+    # Serial numbers contained in the latest disk report, and disks in standby,
+    # which keep their last values.
     present: set[str] = field(default_factory=set)
+    # Disks that stopped responding without being removed from Home Assistant.
+    missing: set[str] = field(default_factory=set)
     disks_reported_at: datetime | None = None
     # Services, backups, temperatures and more of the latest report.
     host: dict[str, Any] = field(default_factory=dict)
     # Btrfs filesystems of the latest report, keyed by UUID.
     pools: dict[str, dict[str, Any]] = field(default_factory=dict)
-    # Commands for the host, delivered with the next disk report.
+    # Commands for the host, sent with every disk report until it confirms them.
     commands: list[dict[str, Any]] = field(default_factory=list)
     # Disk removals by serial: requested, running or done.
     removals: dict[str, str] = field(default_factory=dict)
@@ -89,7 +96,8 @@ class ProxmoxHostRuntimeData:
     # Containers of the latest guest report, keyed by VMID as string.
     guests: dict[str, dict[str, Any]] = field(default_factory=dict)
     guests_reported_at: datetime | None = None
-    # Updates and rollbacks for the host, delivered with the next guest report.
+    # Updates and rollbacks for the host, sent with every guest report until it
+    # confirms them.
     guest_commands: list[dict[str, Any]] = field(default_factory=list)
     # Command ID per VMID until the host reports it as started.
     guest_requests: dict[str, str] = field(default_factory=dict)
@@ -97,6 +105,7 @@ class ProxmoxHostRuntimeData:
     guest_handled: dict[str, str] = field(default_factory=dict)
     node_device: dr.DeviceEntry | None = None
     cancel_disk_timeout: CALLBACK_TYPE | None = None
+    cancel_guest_timeout: CALLBACK_TYPE | None = None
 
     @property
     def disks_current(self) -> bool:
@@ -109,6 +118,33 @@ class ProxmoxHostRuntimeData:
     def disk_available(self, serial: str) -> bool:
         """Return whether a disk was part of a recent report."""
         return self.disks_current and serial in self.present
+
+    @property
+    def evaluated_disks(self) -> dict[str, dict[str, Any]]:
+        """Return the disks the health summaries are based on, by serial.
+
+        A disk that stopped responding counts with its last status, but at
+        least as a warning, so its failure never looks like a recovery.
+        """
+        disks = {
+            serial: self.disks[serial]
+            for serial in sorted(self.present)
+            if serial in self.disks
+        }
+        for serial in sorted(self.missing):
+            if (disk := self.disks.get(serial)) is None:
+                continue
+            severity = (
+                DISK_STATUS_CRITICAL
+                if disk["status"] == DISK_STATUS_CRITICAL
+                else DISK_STATUS_WARNING
+            )
+            disks[serial] = {
+                **disk,
+                "status": severity,
+                "problems": [{"code": "missing", "severity": severity, "value": None}],
+            }
+        return disks
 
     @property
     def guests_current(self) -> bool:
@@ -140,6 +176,7 @@ async def async_setup_entry(
     if stored := await store.async_load():
         runtime_data.disks = stored.get("disks", {})
         runtime_data.present = set(stored.get("present", []))
+        runtime_data.missing = set(stored.get("missing", []))
         runtime_data.pools = stored.get("pools", {})
         runtime_data.host = stored.get("host", {})
         runtime_data.commands = stored.get("commands", [])
@@ -173,6 +210,7 @@ async def async_setup_entry(
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     async_setup_button_monitor(hass, entry)
     _schedule_disk_timeout(hass, entry)
+    _schedule_guest_timeout(hass, entry)
     return True
 
 
@@ -188,6 +226,8 @@ async def async_unload_entry(
         runtime_data = entry.runtime_data
         if runtime_data.cancel_disk_timeout is not None:
             runtime_data.cancel_disk_timeout()
+        if runtime_data.cancel_guest_timeout is not None:
+            runtime_data.cancel_guest_timeout()
         # A reload creates a new store; write pending changes first.
         await runtime_data.store.async_save(_stored_data(runtime_data))
 
@@ -198,8 +238,10 @@ async def async_remove_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
 ) -> None:
-    """Remove the repair issue and stored disks together with the entry."""
-    ir.async_delete_issue(hass, DOMAIN, ISSUE_REBOOT_BUTTON_UNAVAILABLE)
+    """Remove the repair issues and stored disks together with the entry."""
+    for domain, issue_id in list(ir.async_get(hass).issues):
+        if domain == DOMAIN:
+            ir.async_delete_issue(hass, DOMAIN, issue_id)
     await Store(hass, STORAGE_VERSION, STORAGE_KEY).async_remove()
 
 
@@ -225,7 +267,14 @@ async def async_remove_config_entry_device(
 
     for identifier in identifiers:
         runtime_data.disks.pop(identifier, None)
+        if identifier in runtime_data.missing:
+            # Deleting the device confirms that the disk was removed on purpose.
+            runtime_data.missing.discard(identifier)
+            ir.async_delete_issue(
+                hass, DOMAIN, ISSUE_DISK_MISSING.format(serial=identifier)
+            )
     async_save(entry)
+    async_dispatcher_send(hass, f"{SIGNAL_DISK_REPORT}_{entry.entry_id}")
     return True
 
 
@@ -266,6 +315,7 @@ def _stored_data(runtime_data: ProxmoxHostRuntimeData) -> dict[str, Any]:
     return {
         "disks": runtime_data.disks,
         "present": sorted(runtime_data.present),
+        "missing": sorted(runtime_data.missing),
         "pools": runtime_data.pools,
         "host": runtime_data.host,
         "commands": runtime_data.commands,
@@ -311,6 +361,73 @@ def _schedule_disk_timeout(
         dt_util.utcnow() - runtime_data.disks_reported_at
     )
     runtime_data.cancel_disk_timeout = async_call_later(hass, remaining, _expired)
+
+
+@callback
+def _schedule_guest_timeout(
+    hass: HomeAssistant,
+    entry: ProxmoxHostConfigEntry,
+) -> None:
+    """Refresh the containers and raise an issue once the latest report expires."""
+    runtime_data = entry.runtime_data
+    if runtime_data.cancel_guest_timeout is not None:
+        runtime_data.cancel_guest_timeout()
+        runtime_data.cancel_guest_timeout = None
+    if runtime_data.guests_reported_at is None or not runtime_data.guests:
+        return
+
+    @callback
+    def _raise_issue() -> None:
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            ISSUE_GUEST_REPORTS_MISSING,
+            is_fixable=False,
+            is_persistent=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key=ISSUE_GUEST_REPORTS_MISSING,
+        )
+
+    if not runtime_data.guests_current:
+        # Still overdue after a restart; the alert was fired before.
+        _raise_issue()
+        return
+    ir.async_delete_issue(hass, DOMAIN, ISSUE_GUEST_REPORTS_MISSING)
+
+    @callback
+    def _expired(_now: datetime) -> None:
+        runtime_data.cancel_guest_timeout = None
+        _raise_issue()
+        hass.bus.async_fire(EVENT_ALERT, {"type": ISSUE_GUEST_REPORTS_MISSING})
+        async_dispatcher_send(hass, f"{SIGNAL_GUEST_REPORT}_{entry.entry_id}")
+
+    remaining = GUEST_REPORT_TIMEOUT - (
+        dt_util.utcnow() - runtime_data.guests_reported_at
+    )
+    runtime_data.cancel_guest_timeout = async_call_later(hass, remaining, _expired)
+
+
+@callback
+def _async_update_presence(
+    runtime_data: ProxmoxHostRuntimeData, reported: set[str], standby: list[str] | None
+) -> None:
+    """Tell disks in standby from disks that stopped responding.
+
+    Host scripts before 2.6.0 do not report disks in standby, so a disk missing
+    from their report may just be asleep and is only unavailable.
+    """
+    known = runtime_data.present | runtime_data.missing
+    if standby is None:
+        runtime_data.present = reported
+        runtime_data.missing = set()
+        return
+    runtime_data.present = reported | {s for s in standby if s in runtime_data.disks}
+    runtime_data.missing = {
+        serial
+        for serial in known - runtime_data.present
+        # A disk removed from its filesystem is meant to be disconnected.
+        if serial in runtime_data.disks and runtime_data.removals.get(serial) != "done"
+    }
 
 
 @callback
@@ -404,6 +521,15 @@ async def async_handle_webhook(
             status=400,
         )
 
+    standby = payload.get("standby")
+    if "standby" in payload and not (
+        isinstance(standby, list) and all(isinstance(serial, str) for serial in standby)
+    ):
+        return web.json_response(
+            {"error": "'standby' must be a list of serial numbers"},
+            status=400,
+        )
+
     host = payload.get("host")
     if "host" in payload and not (
         isinstance(host, dict)
@@ -452,7 +578,7 @@ async def async_handle_webhook(
         for disk in disks:
             runtime_data.disks[disk["serial"]] = disk
         _async_update_disk_devices(hass, entry, disks)
-        runtime_data.present = {disk["serial"] for disk in disks}
+        _async_update_presence(runtime_data, {disk["serial"] for disk in disks}, standby)
         runtime_data.disks_reported_at = dt_util.utcnow()
         _schedule_disk_timeout(hass, entry)
         response["disks"] = len(disks)
@@ -476,7 +602,6 @@ async def async_handle_webhook(
         # The disk report is the host's channel for commands.
         if runtime_data.commands:
             response["commands"] = runtime_data.commands
-            runtime_data.commands = []
         async_save(entry)
 
         if new_serials:
@@ -497,6 +622,8 @@ async def async_handle_webhook(
         ]
         runtime_data.guests = {str(guest["vmid"]): guest for guest in guests}
         runtime_data.guests_reported_at = dt_util.utcnow()
+        ir.async_delete_issue(hass, DOMAIN, ISSUE_GUEST_REPORTS_MISSING)
+        _schedule_guest_timeout(hass, entry)
         response["guests"] = len(guests)
 
         command_results = payload.get("command_results")
@@ -505,7 +632,6 @@ async def async_handle_webhook(
         )
         if runtime_data.guest_commands:
             response["guest_commands"] = runtime_data.guest_commands
-            runtime_data.guest_commands = []
         async_save(entry)
 
         if new_guests:

@@ -328,6 +328,10 @@
       "title": "Disk {disk} is failing: buy a new disk",
       "description": "Disk **{disk}** ({model}, serial {serial}) reports critical problems: {problems}.\n\nThe remaining disks of `{pool}` cannot take over its data on their own. Add a new disk to the filesystem as soon as possible, then remove {disk}. It needs to hold at least **{needed} GB**; **{recommended} GB** are recommended so the filesystem does not shrink."
     },
+    "disk_missing": {
+      "title": "Disk {disk} no longer responds",
+      "description": "Disk **{disk}** ({model}, serial {serial}) was reported before, but the Proxmox host can no longer read it, and it is not in standby. It may have failed or lost its connection. Check the cable, the power supply and the kernel log (`journalctl -k`).\n\nIf you removed the disk on purpose, delete its device from Proxmox Host Monitor."
+    },
     "pool_space_low": {
       "title": "Filesystem {pool} is running out of space",
       "description": "Only **{free} GB** ({percentage} %) of `{pool}` are free. Free up space or add a disk."
@@ -382,7 +386,7 @@
     },
     "host_nic_errors": {
       "title": "Network errors on {item}",
-      "description": "The network interface `{item}` counted {value} receive or transmit errors since boot. Check the cable and the switch port."
+      "description": "The network interface `{item}` counted {value} new receive or transmit errors, the latest within the last 24 hours. Check the cable and the switch port."
     },
     "host_certificate_expired": {
       "title": "Proxmox certificate expired",
@@ -419,6 +423,10 @@
     "guest_update_failed_no_snapshot": {
       "title": "Update of container {guest} failed",
       "description": "The update of container **{guest}** (CT {vmid}) failed before anything was changed: {error}\n\nThe full log is in `/var/log/proxmox-host-monitor/guest-{vmid}.log` on the Proxmox host."
+    },
+    "guest_reports_missing": {
+      "title": "The Proxmox host no longer reports its containers",
+      "description": "No container report has arrived for more than 13 hours, so container updates are unavailable. Check `systemctl status proxmox-host-monitor-guests.timer proxmox-host-monitor-guests.service` and `journalctl -u proxmox-host-monitor-guests` on the Proxmox host."
     }
   },
   "exceptions": {

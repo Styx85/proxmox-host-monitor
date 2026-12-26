@@ -164,7 +164,7 @@ fi
 [ -n "$FOUND" ] && printf '%s\n' "$FOUND" | replace_found
 
 mkdir -p /etc/proxmox-host-monitor
-printf '%s\n' "$WEBHOOK_URL" > /etc/proxmox-host-monitor/webhook-url
+(umask 077; printf '%s\n' "$WEBHOOK_URL" > /etc/proxmox-host-monitor/webhook-url)
 printf '%s\n' "$VERSION" > /etc/proxmox-host-monitor/version
 chmod 600 /etc/proxmox-host-monitor/webhook-url
 
@@ -186,6 +186,9 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/proxmox-host-monitor-reboot
+# A oneshot service has no time limit by default; a hanging run would block its
+# timer forever without ever being reported as failed.
+TimeoutStartSec=2min
 PHM_EOF
 
 cat > /etc/systemd/system/proxmox-host-monitor-reboot.timer <<'PHM_EOF'
@@ -195,7 +198,6 @@ Description=Proxmox Host Monitor: report reboot status every 5 minutes
 [Timer]
 OnBootSec=2min
 OnUnitActiveSec=5min
-Persistent=true
 
 [Install]
 WantedBy=timers.target
@@ -210,6 +212,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/proxmox-host-monitor-disks
+TimeoutStartSec=10min
 Nice=10
 PHM_EOF
 
@@ -220,7 +223,6 @@ Description=Proxmox Host Monitor: report disk health every 15 minutes
 [Timer]
 OnBootSec=3min
 OnUnitActiveSec=15min
-Persistent=true
 
 [Install]
 WantedBy=timers.target
@@ -235,6 +237,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/proxmox-host-monitor-guests
+TimeoutStartSec=2h
 Nice=10
 PHM_EOF
 
@@ -245,7 +248,6 @@ Description=Proxmox Host Monitor: report container updates every 6 hours
 [Timer]
 OnBootSec=10min
 OnUnitActiveSec=6h
-Persistent=true
 
 [Install]
 WantedBy=timers.target

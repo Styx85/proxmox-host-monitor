@@ -17,7 +17,7 @@ from .const import (
 )
 
 if TYPE_CHECKING:
-    from . import ProxmoxHostConfigEntry
+    from . import ProxmoxHostConfigEntry, ProxmoxHostRuntimeData
 
 FINISHED = ("done", "failed")
 
@@ -60,7 +60,7 @@ def async_queue_guest_command(
     vmid: str,
     **data: Any,
 ) -> None:
-    """Queue an update or rollback for the next guest report of the host.
+    """Queue an update or rollback until the host confirms it.
 
     The caller persists the queue with async_save.
     """
@@ -75,6 +75,16 @@ def async_queue_guest_command(
         {"action": action, "vmid": int(vmid), "id": command_id, **data}
     )
     runtime_data.guest_requests[vmid] = command_id
+
+
+@callback
+def _async_confirm(runtime_data: ProxmoxHostRuntimeData, command_id: Any) -> None:
+    """Stop sending a command the host has answered or started."""
+    runtime_data.guest_commands = [
+        command
+        for command in runtime_data.guest_commands
+        if command.get("id") != command_id
+    ]
 
 
 @callback
@@ -95,7 +105,10 @@ def async_update_guest_alerts(
     runtime_data = entry.runtime_data
 
     for result in command_results or []:
+        if not isinstance(result, dict):
+            continue
         vmid = str(result.get("vmid", ""))
+        _async_confirm(runtime_data, result.get("id"))
         if result.get("action") not in (ACTION_GUEST_UPDATE, ACTION_GUEST_ROLLBACK):
             continue
         if result.get("result") == "started" or vmid not in runtime_data.guests:
@@ -113,6 +126,7 @@ def async_update_guest_alerts(
         action_id = action.get("id")
         if not action_id:
             continue
+        _async_confirm(runtime_data, action_id)
         if runtime_data.guest_requests.get(vmid) == action_id:
             # The host picked up the command.
             runtime_data.guest_requests.pop(vmid)

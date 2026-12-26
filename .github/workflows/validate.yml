@@ -36,6 +36,7 @@ jobs:
 
       - name: Validate translations
         run: python3 scripts/check_translations.py
+
   tests:
     name: Tests
     runs-on: ubuntu-latest
@@ -45,10 +46,13 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
-          python-version: "3.13"
+          python-version: "3.14"
 
       - name: Install dependencies
         run: pip install -r requirements_test.txt
+
+      - name: Show the Home Assistant version
+        run: python -c "from homeassistant.const import __version__; print(__version__)"
 
       - name: Run tests
         run: pytest

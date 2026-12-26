@@ -1,5 +1,7 @@
 """Repair flows for Proxmox Host Monitor."""
 
+from uuid import uuid4
+
 import voluptuous as vol
 
 from homeassistant.components.repairs import RepairsFlow
@@ -107,13 +109,15 @@ class DiskRemovalRepairFlow(RepairsFlow):
             return self.async_abort(reason="pool_not_found")
 
         if user_input is not None:
-            command = {
-                "action": ACTION_BTRFS_REMOVE,
-                "serial": self._serial,
-                "pool": self._pool,
-            }
-            if command not in runtime_data.commands:
-                runtime_data.commands.append(command)
+            if not any(c["serial"] == self._serial for c in runtime_data.commands):
+                runtime_data.commands.append(
+                    {
+                        "action": ACTION_BTRFS_REMOVE,
+                        "serial": self._serial,
+                        "pool": self._pool,
+                        "id": uuid4().hex,
+                    }
+                )
             runtime_data.removals[self._serial] = "requested"
             async_save(entry)
             self.hass.bus.async_fire(
