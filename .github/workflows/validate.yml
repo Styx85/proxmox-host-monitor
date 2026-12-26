@@ -37,7 +37,7 @@ jobs:
       - name: Validate translations
         run: python3 scripts/check_translations.py
 
-  tests:
+  test-versions:
     name: Tests (Python ${{ matrix.python }})
     runs-on: ubuntu-latest
     strategy:
@@ -63,3 +63,13 @@ jobs:
 
       - name: Run tests
         run: pytest
+
+  # The branch protection of main requires a check with exactly this name.
+  tests:
+    name: Tests
+    runs-on: ubuntu-latest
+    needs: test-versions
+    if: always()
+    steps:
+      - name: Check the result of all Python versions
+        run: test "${{ needs.test-versions.result }}" = success
