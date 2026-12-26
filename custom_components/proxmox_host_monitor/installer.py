@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from http import HTTPStatus
 from ipaddress import ip_address
@@ -119,6 +120,21 @@ class InstallError(Exception):
         self.details = details
 
 
+async def _async_accepts_password(target: SSHTarget) -> bool:
+    """Return whether the host offers a login with a password at all.
+
+    Without an answer it is assumed to, so the error stays a failed login.
+    """
+    try:
+        async with asyncio.timeout(15):
+            methods = await asyncssh.get_server_auth_methods(
+                target.host, port=target.port, username=target.username
+            )
+    except (OSError, asyncssh.Error):
+        return True
+    return not methods or not {"password", "keyboard-interactive"}.isdisjoint(methods)
+
+
 async def _async_run_installer(
     hass: HomeAssistant,
     webhook_id: str,
@@ -149,6 +165,8 @@ async def _async_run_installer(
         ) as conn:
             result = await conn.run(f"bash -s -- {option}", input=script, check=False)
     except asyncssh.PermissionDenied as err:
+        if not await _async_accepts_password(target):
+            raise InstallError("password_not_accepted") from err
         raise InstallError("invalid_auth") from err
     except (OSError, asyncssh.Error) as err:
         if client.mismatch:

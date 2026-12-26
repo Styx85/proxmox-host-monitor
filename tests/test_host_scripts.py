@@ -659,5 +659,20 @@ async def test_pinned_kernel(tmp_path):
     (etc / "proxmox-boot-pin").write_text("6.8.12-1-pve\n")
     assert not required("6.8.12-1-pve")
     assert required("6.17.2-1-pve")
+
+    # The flag of a kernel that the pin keeps from booting does not count.
+    flag, packages = tmp_path / "reboot-required", tmp_path / "reboot-required.pkgs"
+    flag.touch()
+    assert required("6.8.12-1-pve")
+    packages.write_text("proxmox-kernel-6.17.2-1-pve-signed\npve-kernel-6.5.13-1-pve\n")
+    assert not required("6.8.12-1-pve")
+    # Any other package does, and so does an update of the running kernel.
+    packages.write_text("proxmox-kernel-6.17.2-1-pve-signed\nlibc6\n")
+    assert required("6.8.12-1-pve")
+    packages.write_text("proxmox-kernel-6.8.12-1-pve-signed\n")
+    assert required("6.8.12-1-pve")
+    flag.unlink()
+    packages.unlink()
+
     (etc / "next-boot-pin").write_text("6.17.2-1-pve\n")
     assert required("6.8.12-1-pve")

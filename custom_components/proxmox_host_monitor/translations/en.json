@@ -42,7 +42,8 @@
     },
     "error": {
       "cannot_connect": "Cannot connect to the host over SSH.",
-      "invalid_auth": "SSH login failed. Check username and password.",
+      "invalid_auth": "SSH login failed. Check the user name and password. A second factor (2FA) for SSH is not supported.",
+      "password_not_accepted": "The host does not accept passwords over SSH, only keys for example. Close this dialog, start again and choose the command for the Proxmox shell instead.",
       "host_key_mismatch": "The host key differs from the one stored at the last installation. Make sure this is the right host.",
       "install_failed": "The installation on the host failed.",
       "no_url": "Home Assistant has no local URL the Proxmox host could reach. Set one under Settings → System → Network."
@@ -90,7 +91,8 @@
     },
     "error": {
       "cannot_connect": "Cannot connect to the host over SSH.",
-      "invalid_auth": "SSH login failed. Check username and password.",
+      "invalid_auth": "SSH login failed. Check the user name and password. A second factor (2FA) for SSH is not supported.",
+      "password_not_accepted": "The host does not accept passwords over SSH, only keys for example. Close this dialog, start again and choose the command for the Proxmox shell instead.",
       "host_key_mismatch": "The host key differs from the one stored at the last installation. Make sure this is the right host.",
       "install_failed": "The installation on the host failed.",
       "no_url": "Home Assistant has no local URL the Proxmox host could reach. Set one under Settings → System → Network."
