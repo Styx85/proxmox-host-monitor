@@ -167,6 +167,27 @@ def _async_announce(
     if not failed:
         ir.async_delete_issue(hass, DOMAIN, issue_id)
         return
+    _async_create_failed_issue(hass, entry, guest, action)
+
+
+@callback
+def async_restore_guest_issues(hass: HomeAssistant, entry: ProxmoxHostConfigEntry) -> None:
+    """Raise the repair issues of failed updates again after a restart."""
+    for guest in entry.runtime_data.guests.values():
+        action = guest.get("last_action") or {}
+        if action.get("state") == "failed":
+            _async_create_failed_issue(hass, entry, guest, action)
+
+
+@callback
+def _async_create_failed_issue(
+    hass: HomeAssistant,
+    entry: ProxmoxHostConfigEntry,
+    guest: dict[str, Any],
+    action: dict[str, Any],
+) -> None:
+    """Offer to roll a container back after a failed update."""
+    issue_id = ISSUE_GUEST_UPDATE_FAILED.format(vmid=guest["vmid"])
     snapshot = action.get("snapshot")
     ir.async_create_issue(
         hass,
