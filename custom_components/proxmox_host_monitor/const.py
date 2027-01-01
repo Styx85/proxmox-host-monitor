@@ -63,6 +63,7 @@ PENDING_INSTALLS = "pending_installs"
 
 ISSUE_REBOOT_BUTTON_UNAVAILABLE = "reboot_button_unavailable"
 ISSUE_DISK_FAILING = "disk_failing_{serial}"
+ISSUE_DISK_TOO_HOT = "disk_too_hot_{serial}"
 ISSUE_DISK_MISSING = "disk_missing_{serial}"
 ISSUE_POOL_SPACE_LOW = "pool_space_low_{uuid}"
 ISSUE_REMOVAL_FAILED = "removal_failed_{serial}"

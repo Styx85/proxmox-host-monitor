@@ -303,6 +303,10 @@
         }
       }
     },
+    "disk_too_hot": {
+      "title": "Disk {disk} is too hot",
+      "description": "Disk **{disk}** ({model}, serial {serial}) has reached a critical temperature: {problems}.\n\nThis does not mean that the disk is failing. Check the fans, the airflow and dust in the host. This issue clears itself once the disk has cooled down."
+    },
     "disk_failing": {
       "title": "Disk {disk} is failing",
       "description": "Disk **{disk}** ({model}, serial {serial}) reports critical problems: {problems}.\n\nThe disk is not part of a Btrfs filesystem monitored by Proxmox Host Monitor. Back up its data and replace it."

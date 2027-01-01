@@ -303,6 +303,10 @@
         }
       }
     },
+    "disk_too_hot": {
+      "title": "Festplatte {disk} ist zu heiß",
+      "description": "Die Festplatte **{disk}** ({model}, Seriennummer {serial}) hat eine kritische Temperatur erreicht: {problems}.\n\nDas heißt nicht, dass die Platte ausfällt. Prüfe Lüfter, Luftstrom und Staub im Host. Diese Meldung verschwindet von selbst, sobald die Platte abgekühlt ist."
+    },
     "disk_failing": {
       "title": "Festplatte {disk} fällt aus",
       "description": "Die Festplatte **{disk}** ({model}, Seriennummer {serial}) meldet kritische Probleme: {problems}.\n\nDie Platte gehört zu keinem von Proxmox Host Monitor überwachten Btrfs-Dateisystem. Sichere ihre Daten und tausche sie aus."

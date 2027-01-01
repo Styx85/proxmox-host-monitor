@@ -123,6 +123,39 @@ async def test_failing_disk_alerts_once(hass, entry, report):
     assert _issue(hass, "disk_failing_BAD") is None
 
 
+async def test_hot_disk_is_not_called_failing(hass, entry, report):
+    """Heat alone never asks for a replacement; other critical problems still do."""
+    events = async_capture_events(hass, EVENT_ALERT)
+    heat = {"code": "temperature", "severity": "critical", "value": 72}
+    warning = {"code": "crc_errors", "severity": "warning", "value": 5}
+    hot = BAD | {"temperature": 72, "problems": [heat, warning]}
+    # Removing the disk is not possible, which used to recommend buying a new one.
+    pools = [_pool(missing=235 * GB)]
+    await report({"disks": [GOOD, hot], "pools": pools})
+    await report({"disks": [GOOD, hot], "pools": pools})
+
+    issue = _issue(hass, "disk_too_hot_BAD")
+    assert issue.translation_key == "disk_too_hot"
+    assert _issue(hass, "disk_failing_BAD") is None
+    assert not issue.is_fixable
+    assert [event.data["type"] for event in events] == ["disk_too_hot"]
+    assert events[0].data["temperature"] == 72
+    assert "recommended_gb" not in events[0].data
+
+    # Ignoring the heat must not hide a failure that follows.
+    ir.async_ignore_issue(hass, DOMAIN, "disk_too_hot_BAD", True)
+    failing = hot | {"problems": [heat, *BAD["problems"]]}
+    await report({"disks": [GOOD, failing], "pools": pools})
+    assert _issue(hass, "disk_failing_BAD").translation_key == "disk_failing_no_space"
+    assert _issue(hass, "disk_failing_BAD").dismissed_version is None
+    assert _issue(hass, "disk_too_hot_BAD") is None
+    assert [event.data["type"] for event in events] == ["disk_too_hot", "disk_failing"]
+
+    cool = BAD | {"status": "ok", "problems": []}
+    await report({"disks": [GOOD, cool], "pools": pools})
+    assert _issue(hass, "disk_failing_BAD") is None
+
+
 @pytest.mark.parametrize(
     ("pool", "key", "fixable"),
     [
