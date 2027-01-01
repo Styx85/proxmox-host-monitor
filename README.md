@@ -40,8 +40,8 @@ The evaluation is deliberately strict:
 
 | Health | Triggered by |
 |---|---|
-| critical | SMART failed, failure predicted, pending sectors still pending after 24 hours, offline uncorrectable sectors, reported uncorrectable errors, Btrfs device errors, NVMe critical warning, media errors or spare below threshold, temperature ≥ 55 °C |
-| warning | pending sectors (some SSDs report them for a few minutes while rewriting a block), reallocated sectors, CRC errors, command timeouts, errors in the SMART error log, failed self-test, no self-test within the last 8 days of power-on time, attribute below threshold in the past, NVMe wear ≥ 80 %, temperature ≥ 50 °C |
+| critical | SMART failed, failure predicted, pending sectors still pending after 24 hours, offline uncorrectable sectors, reported uncorrectable errors, Btrfs device errors, NVMe critical warning, media errors or spare below threshold, temperature ≥ 55 °C (SSDs: 70 °C) |
+| warning | pending sectors (some SSDs report them for a few minutes while rewriting a block), reallocated sectors, CRC errors, command timeouts, errors in the SMART error log, failed self-test, no self-test within the last 8 days of power-on time, attribute below threshold in the past, NVMe wear ≥ 80 %, temperature ≥ 50 °C (SSDs: 65 °C) |
 
 ### Regular self-tests
 
@@ -118,6 +118,7 @@ The integration fires `proxmox_host_monitor_alert` once per situation:
 
 | `type` | Data |
 |---|---|
+| `disk_too_hot` | `disk`, `model`, `serial`, `temperature`, `problems`, `pool`; sent instead of `disk_failing` when heat is the only critical problem |
 | `disk_failing` | `disk`, `model`, `serial`, `problems`, `pool`, `removable`, `balance_running`, `missing_gb`, `needed_gb`, `recommended_gb` |
 | `disk_missing` | `disk`, `model`, `serial`, `problems` (last known), `pool` |
 | `guest_reports_missing` | – |
@@ -145,6 +146,8 @@ actions:
           {{ d.disk }} ({{ d.model }}) is failing: {{ d.problems | join(', ') }}.
           {% if d.removable %}It can be removed from {{ d.pool }} under Settings → Repairs.
           {% elif d.missing_gb %}Buy a new disk of {{ d.recommended_gb }} GB (at least {{ d.needed_gb }} GB).{% endif %}
+        {% elif d.type == 'disk_too_hot' %}
+          {{ d.disk }} ({{ d.model }}) has {{ d.temperature }} °C. Check fans and airflow.
         {% elif d.type == 'pool_space_low' %}
           Only {{ d.free_gb }} GB ({{ d.percentage }} %) free on {{ d.pool }}.
         {% else %}

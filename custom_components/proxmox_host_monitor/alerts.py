@@ -15,6 +15,7 @@ from .const import (
     EVENT_ALERT,
     ISSUE_DISK_FAILING,
     ISSUE_DISK_MISSING,
+    ISSUE_DISK_TOO_HOT,
     ISSUE_HOST_PROBLEM,
     ISSUE_POOL_SPACE_LOW,
     ISSUE_REMOVAL_FAILED,
@@ -48,6 +49,16 @@ def removal_possible(runtime_data: ProxmoxHostRuntimeData, serial: str) -> bool 
     if device is None:
         return None
     return not device.get("missing_after_removal")
+
+
+def only_too_hot(disk: dict[str, Any]) -> bool:
+    """Return whether heat is the only critical problem of a disk."""
+    critical = {
+        problem["code"]
+        for problem in disk.get("problems", [])
+        if problem.get("severity") == DISK_STATUS_CRITICAL
+    }
+    return critical == {"temperature"}
 
 
 def _gb(value: float) -> int:
@@ -115,7 +126,13 @@ def async_update_alerts(
 
     for serial, disk in runtime_data.disks.items():
         _async_check_missing(hass, runtime_data, serial, disk, active)
+        too_hot = only_too_hot(disk)
+        # Two issues, so ignoring the heat never hides a later failure.
         issue_id = ISSUE_DISK_FAILING.format(serial=serial)
+        other_id = ISSUE_DISK_TOO_HOT.format(serial=serial)
+        if too_hot:
+            issue_id, other_id = other_id, issue_id
+        ir.async_delete_issue(hass, DOMAIN, other_id)
         if (
             serial not in runtime_data.present
             or disk["status"] != DISK_STATUS_CRITICAL
@@ -126,7 +143,9 @@ def async_update_alerts(
 
         pool, device = find_pool_device(runtime_data, serial)
         missing = int(device.get("missing_after_removal", 0)) if device else 0
-        if pool is None:
+        if too_hot:
+            key = "disk_too_hot"
+        elif pool is None:
             key = "disk_failing"
         elif missing:
             key = "disk_failing_no_space"
@@ -169,6 +188,18 @@ def async_update_alerts(
             alert_key not in runtime_data.alerted
             and runtime_data.removals.get(serial) != "done"
         ):
+            if too_hot:
+                _fire(
+                    hass,
+                    "disk_too_hot",
+                    disk=disk["name"],
+                    model=disk.get("model") or "",
+                    serial=serial,
+                    temperature=disk.get("temperature"),
+                    problems=format_problems(disk),
+                    pool=pool["mount"] if pool else None,
+                )
+                continue
             _fire(
                 hass,
                 "disk_failing",
@@ -273,7 +304,7 @@ def _async_check_missing(
     active |= {
         key
         for key in runtime_data.alerted
-        if key.startswith("disk_failing") and key.endswith(f":{serial}")
+        if key.startswith(("disk_failing", "disk_too_hot")) and key.endswith(f":{serial}")
     }
     alert_key = f"disk_missing:{serial}"
     active.add(alert_key)

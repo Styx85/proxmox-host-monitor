@@ -31,8 +31,12 @@ HOST_STATE_FILE = "/var/lib/proxmox-host-monitor/host.json"
 OWN_BACKUPS_FILE = "/var/lib/proxmox-host-monitor/own-backups.json"
 OWN_BACKUP_MAX = 3 * 3600
 
-TEMP_WARNING = 50
-TEMP_CRITICAL = 55
+# Warning and critical disk temperatures. Solid state drives are specified up
+# to 70 °C and get far warmer than hard disks during a scrub.
+TEMP_LIMITS = (50, 55)
+TEMP_LIMITS_SSD = (65, 70)
+# Bit of the NVMe critical warning for a temperature outside the limits.
+NVME_WARNING_TEMPERATURE = 0x02
 
 # The last self-test may be at most this many power-on hours old (smartd
 # runs a short test every day when scheduled with -s).
@@ -206,9 +210,25 @@ def check_disk(dev, completions=None, pending_since=None):
         if RANK[severity] > RANK[disk["status"]]:
             disk["status"] = severity
 
-    if data.get("smart_status", {}).get("passed") is False:
+    # Solid state drives are 0; disks that do not tell their type keep the
+    # lower limits.
+    temp = disk["temperature"]
+    temp_warning, temp_critical = (
+        TEMP_LIMITS_SSD if disk.get("rotation_rate") == 0 else TEMP_LIMITS
+    )
+    nvme = data.get("nvme_smart_health_information_log")
+    # An NVMe drive that is only too hot sets this single bit, which also makes
+    # its SMART status fail although nothing is broken.
+    nvme_hot = bool(
+        nvme
+        and nvme["critical_warning"] == NVME_WARNING_TEMPERATURE
+        and temp is not None
+        and temp >= temp_warning
+    )
+
+    if data.get("smart_status", {}).get("passed") is False and not nvme_hot:
         problem("smart_failed", "critical")
-    if rc & 8:
+    if rc & 8 and not nvme_hot:
         problem("failure_predicted", "critical")
     if rc & 16:
         problem("prefail_in_past", "warning")
@@ -232,11 +252,10 @@ def check_disk(dev, completions=None, pending_since=None):
             if value > 0:
                 problem(key, severity, value)
 
-    nvme = data.get("nvme_smart_health_information_log")
     if nvme:
         disk["percentage_used"] = nvme["percentage_used"]
         disk["media_errors"] = nvme["media_errors"]
-        if nvme["critical_warning"]:
+        if nvme["critical_warning"] and not nvme_hot:
             problem("nvme_critical_warning", "critical", nvme["critical_warning"])
         if nvme["media_errors"]:
             problem("media_errors", "critical", nvme["media_errors"])
@@ -259,10 +278,9 @@ def check_disk(dev, completions=None, pending_since=None):
         elif hours_ago is not None and hours_ago > SELF_TEST_MAX_AGE_HOURS:
             problem("self_test_overdue", "warning", hours_ago)
 
-    temp = disk["temperature"]
-    if temp is not None and temp >= TEMP_CRITICAL:
+    if temp is not None and (temp >= temp_critical or nvme_hot):
         problem("temperature", "critical", temp)
-    elif temp is not None and temp >= TEMP_WARNING:
+    elif temp is not None and temp >= temp_warning:
         problem("temperature", "warning", temp)
 
     return disk

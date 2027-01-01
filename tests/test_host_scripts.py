@@ -6,6 +6,8 @@ import subprocess
 from pathlib import Path
 import types
 
+import pytest
+
 SCRIPT = (
     Path(__file__).parents[1]
     / "custom_components/proxmox_host_monitor/host/report-disk-health"
@@ -676,3 +678,53 @@ async def test_pinned_kernel(tmp_path):
 
     (etc / "next-boot-pin").write_text("6.17.2-1-pve\n")
     assert required("6.8.12-1-pve")
+
+
+@pytest.mark.parametrize(
+    ("data", "limits"),
+    [
+        ({"rotation_rate": 7200}, (50, 55)),
+        ({}, (50, 55)),  # old disks do not report a rotation rate
+        ({"rotation_rate": 0}, (65, 70)),
+        ({"nvme_smart_health_information_log": {
+            "percentage_used": 0, "media_errors": 0, "critical_warning": 0,
+            "available_spare": 100, "available_spare_threshold": 10}}, (65, 70)),
+    ],
+)
+async def test_temperature_limits_by_disk_type(monkeypatch, data, limits):
+    """Solid state drives may get warmer than hard disks."""
+    warning, critical = limits
+    for temperature, expected in (
+        (warning - 1, []), (warning, ["warning"]),
+        (critical - 1, ["warning"]), (critical, ["critical"]),
+    ):
+        report = {"serial_number": "S1", "temperature": {"current": temperature}, **data}
+        monkeypatch.setattr(m, "smartctl", lambda *args, r=report: (r, 0))
+        disk = m.check_disk({"name": "/dev/sda", "type": "sat"})
+        assert [p["severity"] for p in disk["problems"]] == expected
+
+
+@pytest.mark.parametrize(
+    ("warning", "temperature", "codes"),
+    [
+        (0x02, 85, ["temperature"]),
+        (0x02, 66, ["temperature"]),  # the drive's own limit may be lower
+        (0x06, 85, ["smart_failed", "failure_predicted", "nvme_critical_warning", "temperature"]),
+        (0x02, 20, ["smart_failed", "failure_predicted", "nvme_critical_warning"]),
+    ],
+)
+async def test_hot_nvme_is_not_reported_as_failed(monkeypatch, warning, temperature, codes):
+    """The temperature bit alone fails the SMART status of an NVMe drive."""
+    report = {
+        "serial_number": "N1",
+        "temperature": {"current": temperature},
+        "smart_status": {"passed": False},
+        "nvme_smart_health_information_log": {
+            "percentage_used": 0, "media_errors": 0, "critical_warning": warning,
+            "available_spare": 100, "available_spare_threshold": 10,
+        },
+    }
+    monkeypatch.setattr(m, "smartctl", lambda *args: (report, 8))
+    disk = m.check_disk({"name": "/dev/nvme0", "type": "nvme"})
+    assert disk["status"] == "critical"
+    assert [p["code"] for p in disk["problems"]] == codes
